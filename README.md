@@ -1,4 +1,4 @@
-# SettleWise Pro
+# SettleWise 
 
 A compact, responsive shared-expense application built with React + Vite, Express and PostgreSQL.
 
