@@ -1,0 +1,1748 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Activity, ArrowLeftRight, ArrowUpRight, Check, ChevronDown,
+  LayoutDashboard, LogOut, Moon, Plus, Receipt,
+  Sun, Users, Wallet, X, RefreshCw, Trash2, UserPlus, ScanLine,
+  Scale, Sparkles, FolderPlus, ShieldCheck, Lock, Percent
+} from 'lucide-react';
+
+const API = 'http://localhost:4000/api';
+const GROUP_EMOJIS = ['✦', '🏠', '✈️', '🎉', '🍕', '🏔️', '🎓', '💼'];
+
+const WHY_PILLARS = [
+  {
+    tag: 'GRAPH ALGORITHM',
+    title: 'Minimum-Transaction Debt Simplification',
+    problem: 'Circular IOUs (A → B → C → A) force redundant UPI and bank transfers.',
+    solution: 'Computes net balances (paid − owed) and uses a greedy min-cash-flow algorithm to collapse group debts into the fewest possible transfers.'
+  },
+  {
+    tag: 'PROPORTIONAL MATH',
+    title: 'Itemized Splits with Proportional GST & Delivery',
+    problem: 'Equal splits overcharge people on shared food orders, while manual tax math is error-prone.',
+    solution: 'Assigns individual dishes to specific people while distributing GST, packaging, and delivery fees in exact proportion to each member’s item subtotal.'
+  },
+  {
+    tag: 'TESSERACT.JS OCR',
+    title: 'Receipt Photo Scanning & Human Review',
+    problem: 'Manually typing 15 line items from a long restaurant or grocery bill is slow and tedious.',
+    solution: 'Extracts merchant, date, line items, quantities, GST, and grand total from uploaded receipt photos into editable fields for quick verification.'
+  },
+  {
+    tag: 'MULTI-TENANT RBAC & AUDIT',
+    title: '3-Tier Permissions & Immutable PostgreSQL Ledger',
+    problem: 'Unrestricted group edits cause accidental deletions and silent amount tampering.',
+    solution: 'Enforces Admin, Member, and Viewer roles at both API and UI layers, backed by a database trigger that makes every audit log entry strictly append-only.'
+  }
+];
+
+const COMPARISON_ROWS = [
+  ['Debt Settlement', 'Pairwise IOUs requiring multiple redundant transfers', 'Greedy min-cash-flow simplification across the entire group'],
+  ['Tax & Delivery Splits', 'Manual math or unfair equal splits on itemized bills', 'Automatic proportional GST & delivery allocation per dish'],
+  ['Receipt Entry', 'Manual typing or locked behind consumer paywalls', 'Built-in Tesseract.js OCR with editable review fields'],
+  ['Access Control', 'Flat permissions where anyone can alter/delete records', 'Isolated Workspaces + Admin / Member / Viewer RBAC'],
+  ['History & Accountability', 'Mutable feeds where edits erase prior amounts', 'PostgreSQL trigger-enforced immutable audit trail']
+];
+
+const money = value =>
+  new Intl.NumberFormat('en-IN', {
+    style: 'currency',
+    currency: 'INR',
+    maximumFractionDigits: 2
+  }).format(Number(value || 0));
+
+export default function App() {
+  const [token, setToken] = useState(() => localStorage.getItem('settlewise-token') || '');
+  const [user, setUser] = useState(() => JSON.parse(localStorage.getItem('settlewise-user') || 'null'));
+  const [workspaces, setWorkspaces] = useState([]);
+  const [workspace, setWorkspace] = useState(null);
+  const [wsMenuOpen, setWsMenuOpen] = useState(false);
+  const [groups, setGroups] = useState([]);
+  const [group, setGroup] = useState(null);
+  const [members, setMembers] = useState([]);
+  const [expenses, setExpenses] = useState([]);
+  const [balances, setBalances] = useState([]);
+  const [transfers, setTransfers] = useState([]);
+  const [settlements, setSettlements] = useState([]);
+  const [activity, setActivity] = useState([]);
+  const [page, setPage] = useState('Overview');
+  const [theme, setTheme] = useState(() => localStorage.getItem('settlewise-theme') || 'light');
+  const [authMode, setAuthMode] = useState('login');
+  const [authForm, setAuthForm] = useState({ name: '', email: '', password: '' });
+  const [modal, setModal] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [scanning, setScanning] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [memberForm, setMemberForm] = useState({ email: '', role: 'member' });
+  const [groupForm, setGroupForm] = useState({ name: '', emoji: '✦' });
+  const [workspaceName, setWorkspaceName] = useState('');
+  const [expenseForm, setExpenseForm] = useState({
+    title: '',
+    merchant: '',
+    date: '',
+    total: '',
+    category: 'Food',
+    method: 'equal',
+    paidBy: '',
+    tax: '0',
+    delivery: '0',
+    participants: [],
+    exact: {},
+    percentages: {},
+    items: []
+  });
+  const [settlementForm, setSettlementForm] = useState({ fromUser: '', toUser: '', amount: '' });
+  const [editForm, setEditForm] = useState({ id: '', title: '', total: '' });
+
+  const request = useCallback(
+    async (path, options = {}) => {
+      const headers = {
+        ...(options.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(options.headers || {})
+      };
+      const response = await fetch(`${API}${path}`, { ...options, headers });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || `Request failed (${response.status})`);
+      return data;
+    },
+    [token]
+  );
+
+  const flash = message => {
+    setNotice(message);
+    window.clearTimeout(flash.timer);
+    flash.timer = window.setTimeout(() => setNotice(''), 3400);
+  };
+
+  const loadGroup = useCallback(
+    async selected => {
+      if (!selected?.id) return;
+      setGroup(selected);
+      try {
+        const [m, e, b, s, a] = await Promise.all([
+          request(`/groups/${selected.id}/members`),
+          request(`/expenses?groupId=${selected.id}`),
+          request(`/groups/${selected.id}/balances`),
+          request(`/groups/${selected.id}/settlement-records`),
+          request(`/groups/${selected.id}/activity`)
+        ]);
+        setMembers(m);
+        setExpenses(e);
+        setBalances(b.balances || []);
+        setTransfers(b.transfers || []);
+        setSettlements(s);
+        setActivity(a);
+      } catch (error) {
+        flash(error.message);
+      }
+    },
+    [request]
+  );
+
+  const loadApp = useCallback(
+    async (preferredWsId = null) => {
+      try {
+        const [wData, g] = await Promise.all([request('/workspaces/me'), request('/groups')]);
+        const wsList = wData.workspaces || (wData.id ? [wData] : []);
+        setWorkspaces(wsList);
+        const activeWs =
+          wsList.find(x => x.id === (preferredWsId || workspace?.id)) || wData.current || wsList[0] || null;
+        setWorkspace(activeWs);
+
+        const wsGroups = activeWs ? g.filter(item => item.workspace_id === activeWs.id) : g;
+        setGroups(wsGroups);
+        if (wsGroups.length) {
+          const current = wsGroups.find(x => x.id === group?.id) || wsGroups[0];
+          await loadGroup(current);
+        } else {
+          setGroup(null);
+          setMembers([]);
+          setExpenses([]);
+          setBalances([]);
+          setTransfers([]);
+          setSettlements([]);
+          setActivity([]);
+        }
+      } catch (error) {
+        flash(error.message);
+      }
+    },
+    [request, loadGroup, group?.id, workspace?.id]
+  );
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem('settlewise-theme', theme);
+  }, [theme]);
+
+  useEffect(() => {
+    if (token) loadApp();
+  }, [token]);
+
+  const signOut = () => {
+    localStorage.removeItem('settlewise-token');
+    localStorage.removeItem('settlewise-user');
+    setToken('');
+    setUser(null);
+    setWorkspace(null);
+    setWorkspaces([]);
+    setGroups([]);
+    setGroup(null);
+  };
+
+  const submitAuth = async event => {
+    event.preventDefault();
+    setBusy(true);
+    try {
+      const endpoint = authMode === 'register' ? '/auth/register' : '/auth/login';
+      const result = await request(endpoint, { method: 'POST', body: JSON.stringify(authForm) });
+      localStorage.setItem('settlewise-token', result.token);
+      localStorage.setItem('settlewise-user', JSON.stringify(result.user));
+      setUser(result.user);
+      setToken(result.token);
+      flash(authMode === 'register' ? 'Your workspace is ready.' : 'Welcome back.');
+    } catch (error) {
+      flash(error.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const createWorkspace = async event => {
+    event.preventDefault();
+    if (!workspaceName.trim()) return;
+    setBusy(true);
+    try {
+      const created = await request('/workspaces', {
+        method: 'POST',
+        body: JSON.stringify({ name: workspaceName.trim() })
+      });
+      setWorkspaceName('');
+      setModal('');
+      await loadApp(created.id);
+      flash(`Switched to "${created.name}".`);
+    } catch (error) {
+      flash(error.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const createGroup = async event => {
+    event.preventDefault();
+    if (!groupForm.name.trim() || !workspace?.id) return;
+    setBusy(true);
+    try {
+      const created = await request('/groups', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: groupForm.name.trim(),
+          emoji: groupForm.emoji || '✦',
+          workspaceId: workspace.id
+        })
+      });
+      setGroupForm({ name: '', emoji: '✦' });
+      setModal('');
+      setGroups(prev => [created, ...prev]);
+      await loadGroup(created);
+      flash('Group created.');
+    } catch (error) {
+      flash(error.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const createMember = async event => {
+    event.preventDefault();
+    if (!group) return;
+    setBusy(true);
+    try {
+      await request(`/groups/${group.id}/members`, {
+        method: 'POST',
+        body: JSON.stringify(memberForm)
+      });
+      setMemberForm({ email: '', role: 'member' });
+      setModal('');
+      await loadGroup(group);
+      flash('Member & role updated.');
+    } catch (error) {
+      flash(error.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const changeMemberRole = async (member, newRole) => {
+    if (!group || member.role === newRole) return;
+    try {
+      await request(`/groups/${group.id}/members`, {
+        method: 'POST',
+        body: JSON.stringify({ userId: member.id, role: newRole })
+      });
+      await loadGroup(group);
+      flash(`${member.name} is now ${newRole}.`);
+    } catch (error) {
+      flash(error.message);
+    }
+  };
+
+  const openExpense = () => {
+    setExpenseForm({
+      title: '',
+      merchant: '',
+      date: new Date().toISOString().slice(0, 10),
+      total: '',
+      category: 'Food',
+      method: 'equal',
+      paidBy: user?.id || '',
+      tax: '0',
+      delivery: '0',
+      participants: members.map(m => m.id),
+      exact: {},
+      percentages: {},
+      items: []
+    });
+    setModal('expense');
+  };
+
+  const updateExpenseField = (key, value) =>
+    setExpenseForm(current => ({ ...current, [key]: value }));
+
+  const toggleParticipant = id =>
+    setExpenseForm(current => ({
+      ...current,
+      participants: current.participants.includes(id)
+        ? current.participants.filter(x => x !== id)
+        : [...current.participants, id]
+    }));
+
+  const addItem = () =>
+    setExpenseForm(current => ({
+      ...current,
+      items: [
+        ...current.items,
+        { name: '', quantity: 1, unitPrice: '', assignedTo: [...current.participants] }
+      ]
+    }));
+
+  const updateItem = (index, key, value) =>
+    setExpenseForm(current => ({
+      ...current,
+      items: current.items.map((item, i) => (i === index ? { ...item, [key]: value } : item))
+    }));
+
+  const runOcr = async file => {
+    if (!file) return;
+    setScanning(true);
+    try {
+      const body = new FormData();
+      body.append('receipt', file);
+      const result = await request('/receipts/ocr', { method: 'POST', body });
+      const fields = result.fields || {};
+      const rawDate = fields.date || '';
+      const dateParts = rawDate.includes('/') || rawDate.includes('-') ? rawDate.split(/[/-]/) : [];
+      const normalizedDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDate)
+        ? rawDate
+        : dateParts.length === 3
+        ? dateParts[2].length === 4
+          ? `${dateParts[2]}-${dateParts[1].padStart(2, '0')}-${dateParts[0].padStart(2, '0')}`
+          : `${dateParts[2]}-${dateParts[0].padStart(2, '0')}-${dateParts[1].padStart(2, '0')}`
+        : '';
+      const taxTotal = (fields.taxes || []).reduce((sum, line) => {
+        const amounts = String(line).match(/[0-9,]+\.\d{2}/g) || [];
+        return sum + amounts.reduce((subtotal, amount) => subtotal + Number(amount.replace(/,/g, '')), 0);
+      }, 0);
+      setExpenseForm(current => ({
+        ...current,
+        title: fields.merchant || current.title,
+        merchant: fields.merchant || current.merchant,
+        date: normalizedDate || current.date,
+        total: fields.total ?? current.total,
+        tax: taxTotal ? taxTotal.toFixed(2) : current.tax,
+        delivery: fields.delivery ? Number(fields.delivery).toFixed(2) : current.delivery,
+        method: fields.items?.length ? 'itemized' : current.method,
+        items: (fields.items || []).map(item => ({
+          name: item.description,
+          quantity: item.quantity || 1,
+          unitPrice: item.amount,
+          assignedTo: [...current.participants]
+        }))
+      }));
+      flash('Receipt scanned — review extracted fields below.');
+    } catch (error) {
+      flash(error.message);
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  const createExpense = async event => {
+    event.preventDefault();
+    if (!group) return;
+    setBusy(true);
+    try {
+      const payload = {
+        ...expenseForm,
+        total: Number(expenseForm.total),
+        tax: Number(expenseForm.tax || 0),
+        delivery: Number(expenseForm.delivery || 0),
+        participants: expenseForm.participants,
+        exact: Object.fromEntries(
+          Object.entries(expenseForm.exact).map(([k, v]) => [k, Number(v || 0)])
+        ),
+        percentages: Object.fromEntries(
+          Object.entries(expenseForm.percentages).map(([k, v]) => [k, Number(v || 0)])
+        ),
+        items: expenseForm.items.map(item => ({
+          ...item,
+          quantity: Number(item.quantity || 1),
+          unitPrice: Number(item.unitPrice || 0)
+        }))
+      };
+      await request(`/groups/${group.id}/expenses`, {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      });
+      setModal('');
+      await loadGroup(group);
+      flash('Expense saved & balances updated.');
+    } catch (error) {
+      flash(error.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const markSettled = async id => {
+    try {
+      await request(`/settlements/${id}/settled`, { method: 'PATCH', body: JSON.stringify({}) });
+      await loadGroup(group);
+      flash('Settlement marked as paid.');
+    } catch (error) {
+      flash(error.message);
+    }
+  };
+
+  const beginEdit = expense => {
+    setEditForm({ id: expense.id, title: expense.title, total: String(expense.amount) });
+    setModal('edit-expense');
+  };
+
+  const saveEdit = async event => {
+    event.preventDefault();
+    setBusy(true);
+    try {
+      await request(`/expenses/${editForm.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ title: editForm.title, total: Number(editForm.total) })
+      });
+      setModal('');
+      await loadGroup(group);
+      flash('Expense updated & logged.');
+    } catch (error) {
+      flash(error.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const createSettlement = async event => {
+    event.preventDefault();
+    if (!group) return;
+    setBusy(true);
+    try {
+      await request(`/groups/${group.id}/settlements`, {
+        method: 'POST',
+        body: JSON.stringify({ ...settlementForm, amount: Number(settlementForm.amount) })
+      });
+      setSettlementForm({ fromUser: '', toUser: '', amount: '' });
+      setModal('');
+      await loadGroup(group);
+      flash('Settlement recorded.');
+    } catch (error) {
+      flash(error.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const deleteGroup = async () => {
+    if (!group || !window.confirm(`Archive ${group.name}? Audit logs remain preserved.`)) return;
+    try {
+      await request(`/groups/${group.id}`, { method: 'DELETE' });
+      setGroup(null);
+      await loadApp();
+      flash('Group archived.');
+    } catch (error) {
+      flash(error.message);
+    }
+  };
+
+  const totalSpent = useMemo(
+    () => expenses.reduce((sum, expense) => sum + Number(expense.amount || 0), 0),
+    [expenses]
+  );
+
+  const myBalance = useMemo(
+    () => balances.find(b => b.id === user?.id)?.net || 0,
+    [balances, user?.id]
+  );
+
+  const splitDiagnostic = useMemo(() => {
+    const target = Number(expenseForm.total || 0);
+    if (expenseForm.method === 'exact') {
+      const allocated = expenseForm.participants.reduce(
+        (acc, id) => acc + Number(expenseForm.exact[id] || 0),
+        0
+      );
+      return {
+        label: `Allocated ${money(allocated)} of ${money(target)}`,
+        valid: Math.abs(allocated - target) < 0.01
+      };
+    }
+    if (expenseForm.method === 'percentage') {
+      const pct = expenseForm.participants.reduce(
+        (acc, id) => acc + Number(expenseForm.percentages[id] || 0),
+        0
+      );
+      return {
+        label: `Total percentage: ${pct.toFixed(1)}% (target 100%)`,
+        valid: Math.abs(pct - 100) < 0.05
+      };
+    }
+    if (expenseForm.method === 'itemized') {
+      const itemsSum = expenseForm.items.reduce(
+        (acc, it) => acc + Number(it.quantity || 1) * Number(it.unitPrice || 0),
+        0
+      );
+      const calc = itemsSum + Number(expenseForm.tax || 0) + Number(expenseForm.delivery || 0);
+      return {
+        label: `Items + Tax + Delivery: ${money(calc)} vs Total ${money(target)}`,
+        valid: Math.abs(calc - target) <= 0.02
+      };
+    }
+    return null;
+  }, [expenseForm]);
+
+  const myRole = members.find(member => member.id === user?.id)?.role || 'member';
+  const canManage = myRole === 'admin';
+  const canEdit = myRole !== 'viewer';
+
+  if (!token) {
+    return (
+      <div className="auth-shell">
+        <div className="auth-split">
+          <div className="auth-showcase">
+            <div className="eyebrow">WHY SETTLEWISE?</div>
+            <h2>Beyond basic IOU trackers. Built like a real fintech ledger.</h2>
+            <p className="muted">
+              Standard bill splitters leave groups untangling circular debts, calculating GST by hand, and losing track of edits. SettleWise automates the hard math and governance.
+            </p>
+            <div className="why-list">
+              {WHY_PILLARS.map(item => (
+                <div className="why-item" key={item.title}>
+                  <span className="why-tag">{item.tag}</span>
+                  <b>{item.title}</b>
+                  <small>{item.solution}</small>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="auth-card">
+            <div className="auth-card-top">
+              <div className="brand-mark">s</div>
+              <button
+                type="button"
+                className="icon-button theme-button"
+                title="Toggle theme"
+                onClick={() => setTheme(t => (t === 'light' ? 'dark' : 'light'))}
+              >
+                {theme === 'light' ? <Moon size={16} /> : <Sun size={16} />}
+              </button>
+            </div>
+            <div className="eyebrow">SHARED EXPENSES, SIMPLIFIED</div>
+            <h1>{authMode === 'login' ? 'Welcome back.' : 'Create your account.'}</h1>
+            <p className="muted">Multi-tenant group splits, receipt OCR & min-cash-flow settlements.</p>
+            <form onSubmit={submitAuth} className="form-stack">
+              {authMode === 'register' && (
+                <label>
+                  Your name
+                  <input
+                    required
+                    value={authForm.name}
+                    onChange={e => setAuthForm({ ...authForm, name: e.target.value })}
+                    placeholder="Jahnvi Srivastava"
+                  />
+                </label>
+              )}
+              <label>
+                Email address
+                <input
+                  type="email"
+                  required
+                  value={authForm.email}
+                  onChange={e => setAuthForm({ ...authForm, email: e.target.value })}
+                  placeholder="you@example.com"
+                />
+              </label>
+              <label>
+                Password
+                <input
+                  type="password"
+                  minLength={8}
+                  required
+                  value={authForm.password}
+                  onChange={e => setAuthForm({ ...authForm, password: e.target.value })}
+                  placeholder="At least 8 characters"
+                />
+              </label>
+              <button className="primary-btn full-width" disabled={busy}>
+                {busy ? 'Please wait…' : authMode === 'login' ? 'Sign in' : 'Create account'}
+              </button>
+            </form>
+            <button
+              className="link-button"
+              onClick={() => setAuthMode(authMode === 'login' ? 'register' : 'login')}
+            >
+              {authMode === 'login'
+                ? 'New to SettleWise? Create an account'
+                : 'Already registered? Sign in'}
+            </button>
+            <small className="auth-foot">Made by Jahnvi Srivastava</small>
+          </div>
+        </div>
+        {notice && <div className="toast">{notice}</div>}
+      </div>
+    );
+  }
+
+  return (
+    <div className="app-shell">
+      <aside className="sidebar">
+        <div className="brand">
+          <div className="brand-mark">s</div>
+          <span>settlewise</span>
+          
+        </div>
+
+        <div className="workspace-switcher">
+          <button
+            type="button"
+            className="workspace-chip"
+            onClick={() => setWsMenuOpen(open => !open)}
+          >
+            <div className="workspace-avatar">
+              {(workspace?.name || 'W').slice(0, 1).toUpperCase()}
+            </div>
+            <div>
+              <b>{workspace?.name || 'Workspace'}</b>
+              <span>{workspace?.role || 'member'} · switch</span>
+            </div>
+            <ChevronDown size={15} />
+          </button>
+
+          {wsMenuOpen && (
+            <div className="workspace-menu">
+              {workspaces.map(ws => (
+                <button
+                  key={ws.id}
+                  type="button"
+                  className={`workspace-menu-item ${ws.id === workspace?.id ? 'active' : ''}`}
+                  onClick={() => {
+                    setWsMenuOpen(false);
+                    loadApp(ws.id);
+                  }}
+                >
+                  <span>{ws.name}</span>
+                  {ws.id === workspace?.id && <Check size={13} />}
+                </button>
+              ))}
+              <button
+                type="button"
+                className="workspace-menu-item"
+                onClick={() => {
+                  setWsMenuOpen(false);
+                  setModal('workspace');
+                }}
+              >
+                <span>+ New workspace</span>
+                <FolderPlus size={13} />
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div className="nav-caption">WORKSPACE</div>
+        {[
+          ['Overview', LayoutDashboard],
+          ['Groups', Users],
+          ['Expenses', Receipt],
+          ['Settlements', ArrowLeftRight],
+          ['Activity', Activity],
+          ['Why SettleWise', Sparkles]
+        ].map(([label, Icon]) => (
+          <button
+            key={label}
+            className={`nav-item ${page === label ? 'active' : ''}`}
+            onClick={() => setPage(label)}
+          >
+            <Icon size={17} />
+            {label}
+          </button>
+        ))}
+
+        <div className="sidebar-bottom">
+          <div className="sidebar-note">
+            <span>✳</span>
+            <b>Min-cash-flow engine</b>
+            <p>Greedy graph simplification cuts redundant group transfers.</p>
+          </div>
+          <div className="profile-row">
+            <div className="profile-avatar">
+              {(user?.name || 'U')
+                .split(' ')
+                .map(x => x[0])
+                .slice(0, 2)
+                .join('')
+                .toUpperCase()}
+            </div>
+            <div className="profile-copy">
+              <b>{user?.name}</b>
+              <span>{user?.email}</span>
+            </div>
+            <button className="icon-button" title="Sign out" onClick={signOut}>
+              <LogOut size={16} />
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      <main className="main-area">
+        <header className="topbar">
+          <div>
+            <span className="muted">{workspace?.name || 'Workspace'}</span>
+            <span className="crumb-sep">/</span>
+            <b>{page}</b>
+          </div>
+          <div className="topbar-actions">
+            <button className="icon-button" title="Refresh data" onClick={() => loadApp()}>
+              <RefreshCw size={16} />
+            </button>
+            <button
+              className="icon-button theme-button"
+              title={`Switch to ${theme === 'light' ? 'dark' : 'light'} mode`}
+              onClick={() => setTheme(t => (t === 'light' ? 'dark' : 'light'))}
+            >
+              {theme === 'light' ? <Moon size={17} /> : <Sun size={17} />}
+            </button>
+            <div className="top-user" title={user?.name}>
+              {(user?.name || 'U').slice(0, 1).toUpperCase()}
+            </div>
+          </div>
+        </header>
+
+        <div className="page-content">
+          <div key={`${page}-${group?.id || 'none'}`} className="view-stage">
+            <div className="page-heading">
+              <div>
+                <div className="eyebrow">
+                  {page === 'Why SettleWise'
+                    ? 'PROBLEM STATEMENT & ARCHITECTURE'
+                    : group
+                    ? `${group.emoji || '✦'}  ${group.name} · ${myRole.toUpperCase()}`
+                    : 'YOUR MONEY, IN GOOD COMPANY'}
+                </div>
+                <h1>
+                  {page === 'Overview'
+                    ? 'Your overview'
+                    : page === 'Why SettleWise'
+                    ? 'Why SettleWise?'
+                    : page}
+                </h1>
+                <p className="muted">
+                  {page === 'Overview'
+                    ? 'A real-time ledger of group spending, OCR receipts, and simplified payouts.'
+                    : page === 'Why SettleWise'
+                    ? 'The real-world group expense bottlenecks SettleWise solves compared to standard split trackers.'
+                    : 'Manage shared spending with role-based clarity.'}
+                </p>
+              </div>
+              {page !== 'Why SettleWise' && (
+                <div className="heading-actions">
+                  {groups.length > 0 && (
+                    <select
+                      aria-label="Select group"
+                      value={group?.id || ''}
+                      onChange={e => loadGroup(groups.find(g => g.id === e.target.value))}
+                    >
+                      {groups.map(g => (
+                        <option key={g.id} value={g.id}>
+                          {g.emoji || '✦'} {g.name}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  {canEdit && group && (
+                    <button className="primary-btn" onClick={openExpense}>
+                      <Plus size={16} /> Add expense
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {page === 'Why SettleWise' ? (
+              <div className="why-page-stack">
+                <div className="why-grid">
+                  {WHY_PILLARS.map((item, idx) => (
+                    <section className="panel why-card" key={item.title}>
+                      <div className="why-card-top">
+                        <span className="why-tag">{item.tag}</span>
+                        <span className="why-num">0{idx + 1}</span>
+                      </div>
+                      <h2>{item.title}</h2>
+                      <div className="why-block problem">
+                        <b>The Problem</b>
+                        <p>{item.problem}</p>
+                      </div>
+                      <div className="why-block solution">
+                        <b>How SettleWise Solves It</b>
+                        <p>{item.solution}</p>
+                      </div>
+                    </section>
+                  ))}
+                </div>
+
+                <section className="panel">
+                  <div className="panel-heading">
+                    <div>
+                      <h2>How SettleWise Differs from Standard Split Managers</h2>
+                      <p>Key architectural, algorithmic, and security upgrades over basic bill trackers</p>
+                    </div>
+                  </div>
+                  <div className="compare-table-wrap">
+                    <table className="compare-table">
+                      <thead>
+                        <tr>
+                          <th>Capability</th>
+                          <th>Standard Split Trackers</th>
+                          <th>SettleWise Pro</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {COMPARISON_ROWS.map(([cap, std, sw]) => (
+                          <tr key={cap}>
+                            <td><b>{cap}</b></td>
+                            <td className="muted">{std}</td>
+                            <td className="highlight-cell">{sw}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+              </div>
+            ) : !groups.length ? (
+              <section className="empty-state">
+                <div className="empty-icon">
+                  <Users size={24} />
+                </div>
+                <h2>Create your first group</h2>
+                <p>Start with Flatmates, a Goa Trip, College Fest, or any shared budget.</p>
+                <div className="inline-actions" style={{ justifyContent: 'center' }}>
+                  <button className="primary-btn" onClick={() => setModal('group')}>
+                    <Plus size={16} /> Create a group
+                  </button>
+                  <button className="subtle-button" onClick={() => setPage('Why SettleWise')}>
+                    <Sparkles size={15} /> Why SettleWise?
+                  </button>
+                </div>
+              </section>
+            ) : (
+              <>
+                {page === 'Overview' && (
+                  <>
+                    <section className="metric-grid">
+                      <Metric icon={<Wallet size={17} />} label="Group spending" value={money(totalSpent)} />
+                      <Metric
+                        icon={<Scale size={17} />}
+                        label="Your net balance"
+                        value={`${myBalance >= 0 ? '+' : ''}${money(myBalance)}`}
+                        tone={myBalance > 0.01 ? 'positive' : myBalance < -0.01 ? 'negative' : ''}
+                      />
+                      <Metric icon={<Users size={17} />} label="Group members" value={members.length} />
+                      <Metric
+                        icon={<ArrowLeftRight size={17} />}
+                        label="Simplified transfers"
+                        value={transfers.length}
+                      />
+                    </section>
+
+                    <div className="content-grid">
+                      <section className="panel">
+                        <div className="panel-heading">
+                          <div>
+                            <h2>Groups</h2>
+                            <p>Isolated workspaces & circles</p>
+                          </div>
+                          <button className="subtle-button" onClick={() => setModal('group')}>
+                            <Plus size={15} /> New group
+                          </button>
+                        </div>
+                        <div className="group-list">
+                          {groups.map(g => (
+                            <button
+                              key={g.id}
+                              className={`group-row ${group?.id === g.id ? 'chosen' : ''}`}
+                              onClick={() => loadGroup(g)}
+                            >
+                              <span className="group-symbol">{g.emoji || '✦'}</span>
+                              <span className="group-row-copy">
+                                <b>{g.name}</b>
+                                <small>
+                                  {g.id === group?.id
+                                    ? `${members.length} members · ${myRole}`
+                                    : 'Open group'}
+                                </small>
+                              </span>
+                              <ArrowUpRight size={16} />
+                            </button>
+                          ))}
+                        </div>
+                      </section>
+
+                      <section className="panel">
+                        <div className="panel-heading">
+                          <div>
+                            <h2>Recent expenses</h2>
+                            <p>Latest bills & OCR scans</p>
+                          </div>
+                          <button className="subtle-button" onClick={() => setPage('Expenses')}>
+                            View all
+                          </button>
+                        </div>
+                        <ExpenseList expenses={expenses.slice(0, 5)} members={members} />
+                      </section>
+                    </div>
+
+                    <section className="panel why-banner">
+                      <div>
+                        <div className="eyebrow">ENGINEERED FOR FAIRNESS & AUDITABILITY</div>
+                        <h2>Why SettleWise?</h2>
+                        <p className="muted">
+                          Solves circular debt webs with min-cash-flow graphs, allocates GST/delivery proportionally on itemized bills, parses receipts via OCR, and locks history with an immutable PostgreSQL trigger.
+                        </p>
+                      </div>
+                      <button className="subtle-button" onClick={() => setPage('Why SettleWise')}>
+                        Explore architecture <ArrowUpRight size={15} />
+                      </button>
+                    </section>
+                  </>
+                )}
+
+                {page === 'Groups' && (
+                  <div className="content-grid">
+                    <section className="panel">
+                      <div className="panel-heading">
+                        <div>
+                          <h2>Group members & RBAC</h2>
+                          <p>Admin, Member, and Viewer permissions</p>
+                        </div>
+                        <div className="inline-actions">
+                          {canManage && (
+                            <button className="subtle-button" onClick={() => setModal('member')}>
+                              <UserPlus size={15} /> Add member
+                            </button>
+                          )}
+                          {canManage && (
+                            <button className="danger-button" title="Archive group" onClick={deleteGroup}>
+                              <Trash2 size={15} />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <div className="member-list">
+                        {members.map(member => (
+                          <div className="member-row" key={member.id}>
+                            <div className="member-avatar">
+                              {member.name?.slice(0, 1).toUpperCase()}
+                            </div>
+                            <div className="member-copy">
+                              <b>
+                                {member.name}
+                                {member.id === user?.id ? ' (you)' : ''}
+                              </b>
+                              <small>{member.email}</small>
+                            </div>
+                            {canManage && member.id !== user?.id ? (
+                              <select
+                                className="role-select-inline"
+                                value={member.role}
+                                onChange={e => changeMemberRole(member, e.target.value)}
+                              >
+                                <option value="admin">Admin</option>
+                                <option value="member">Member</option>
+                                <option value="viewer">Viewer</option>
+                              </select>
+                            ) : (
+                              <span className={`role-pill ${member.role}`}>{member.role}</span>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                      {!canManage && (
+                        <p className="helper-text">
+                          Only group Admins can manage member roles or archive this group.
+                        </p>
+                      )}
+                    </section>
+
+                    <section className="panel">
+                      <div className="panel-heading">
+                        <div>
+                          <h2>Your groups</h2>
+                          <p>Switch between shared spaces</p>
+                        </div>
+                      </div>
+                      <div className="group-list">
+                        {groups.map(g => (
+                          <button
+                            key={g.id}
+                            className={`group-row ${group?.id === g.id ? 'chosen' : ''}`}
+                            onClick={() => loadGroup(g)}
+                          >
+                            <span className="group-symbol">{g.emoji || '✦'}</span>
+                            <span className="group-row-copy">
+                              <b>{g.name}</b>
+                              <small>
+                                {g.id === group?.id ? 'Currently selected' : 'Select this group'}
+                              </small>
+                            </span>
+                            <ArrowUpRight size={16} />
+                          </button>
+                        ))}
+                      </div>
+                      <button
+                        className="outline-button full-width"
+                        onClick={() => setModal('group')}
+                      >
+                        <Plus size={15} /> Create another group
+                      </button>
+                    </section>
+                  </div>
+                )}
+
+                {page === 'Expenses' && (
+                  <section className="panel">
+                    <div className="panel-heading">
+                      <div>
+                        <h2>Expenses</h2>
+                        <p>
+                          {group?.name || 'Selected group'} · {expenses.length} records
+                        </p>
+                      </div>
+                      {canEdit && (
+                        <button className="primary-btn" onClick={openExpense}>
+                          <Plus size={16} /> Add expense
+                        </button>
+                      )}
+                    </div>
+                    <ExpenseList
+                      expenses={expenses}
+                      members={members}
+                      detailed
+                      onEdit={canEdit ? beginEdit : null}
+                    />
+                  </section>
+                )}
+
+                {page === 'Settlements' && (
+                  <>
+                    {balances.length > 0 && (
+                      <section className="panel" style={{ marginBottom: 16 }}>
+                        <div className="panel-heading">
+                          <div>
+                            <h2>Net member balances</h2>
+                            <p>Total paid minus total owed (adjusted for settled payments)</p>
+                          </div>
+                        </div>
+                        <div className="balance-grid">
+                          {balances.map(b => (
+                            <div
+                              key={b.id}
+                              className={`balance-chip ${
+                                b.net > 0.01 ? 'pos' : b.net < -0.01 ? 'neg' : ''
+                              }`}
+                            >
+                              <b>{b.name}</b>
+                              <strong>
+                                {b.net > 0.01
+                                  ? `Gets ${money(b.net)}`
+                                  : b.net < -0.01
+                                  ? `Owes ${money(Math.abs(b.net))}`
+                                  : 'Settled up'}
+                              </strong>
+                              <small>
+                                Paid {money(b.total_paid)} · Share {money(b.total_owed)}
+                              </small>
+                            </div>
+                          ))}
+                        </div>
+                      </section>
+                    )}
+
+                    <div className="content-grid">
+                      <section className="panel">
+                        <div className="panel-heading">
+                          <div>
+                            <h2>Minimum-transaction plan</h2>
+                            <p>Greedy min-cash-flow simplified transfers</p>
+                          </div>
+                        </div>
+                        {transfers.length ? (
+                          transfers.map((transfer, index) => (
+                            <div
+                              className="transfer-row"
+                              key={`${transfer.fromUser}-${transfer.toUser}-${index}`}
+                            >
+                              <div className="transfer-names">
+                                <b>{transfer.fromName}</b>
+                                <span>pays</span>
+                                <b>{transfer.toName}</b>
+                              </div>
+                              <strong>{money(transfer.amount)}</strong>
+                              {canEdit && (
+                                <button
+                                  className="subtle-button"
+                                  onClick={() => {
+                                    setSettlementForm({
+                                      fromUser: transfer.fromUser,
+                                      toUser: transfer.toUser,
+                                      amount: String(transfer.amount)
+                                    });
+                                    setModal('settlement');
+                                  }}
+                                >
+                                  Record
+                                </button>
+                              )}
+                            </div>
+                          ))
+                        ) : (
+                          <EmptyMessage text="Everyone is settled up based on current expenses." />
+                        )}
+                      </section>
+
+                      <section className="panel">
+                        <div className="panel-heading">
+                          <div>
+                            <h2>Settlement tracking</h2>
+                            <p>Recorded payments & verification</p>
+                          </div>
+                          {canEdit && (
+                            <button
+                              className="subtle-button"
+                              onClick={() => setModal('settlement')}
+                            >
+                              <Plus size={15} /> Record
+                            </button>
+                          )}
+                        </div>
+                        {settlements.length ? (
+                          settlements.map(s => (
+                            <div className="settlement-row" key={s.id}>
+                              <div>
+                                <b>
+                                  {s.from_name} → {s.to_name}
+                                </b>
+                                <small>{new Date(s.created_at).toLocaleDateString()}</small>
+                              </div>
+                              <strong>{money(s.amount)}</strong>
+                              <button
+                                disabled={s.status === 'settled' || !canEdit}
+                                className={`status-pill ${s.status}`}
+                                onClick={() => markSettled(s.id)}
+                              >
+                                {s.status === 'settled' ? (
+                                  <>
+                                    <Check size={12} /> Settled
+                                  </>
+                                ) : (
+                                  'Mark as Settled'
+                                )}
+                              </button>
+                            </div>
+                          ))
+                        ) : (
+                          <EmptyMessage text="No settlements recorded yet." />
+                        )}
+                      </section>
+                    </div>
+                  </>
+                )}
+
+                {page === 'Activity' && (
+                  <section className="panel">
+                    <div className="panel-heading">
+                      <div>
+                        <h2>Immutable activity audit log</h2>
+                        <p>Append-only ledger of edits, role updates, and settlements in {group?.name}</p>
+                      </div>
+                    </div>
+                    {activity.length ? (
+                      activity.map(item => (
+                        <div className="activity-row" key={item.id}>
+                          <div className="activity-dot">
+                            <Activity size={14} />
+                          </div>
+                          <div>
+                            <b>{item.message}</b>
+                            <small>
+                              {item.actor_name || 'Member'} ·{' '}
+                              {new Date(item.created_at).toLocaleString()}
+                            </small>
+                          </div>
+                          <span className="activity-type">
+                            {item.action.replaceAll('_', ' ')}
+                          </span>
+                        </div>
+                      ))
+                    ) : (
+                      <EmptyMessage text="Activity will appear here as your group adds expenses and settlements." />
+                    )}
+                  </section>
+                )}
+              </>
+            )}
+          </div>
+
+          <footer>
+            <span>
+              Made by <b>Jahnvi Srivastava</b>
+            </span>
+            <span>SettleWise · Multi-Tenant Expense & Bill Splitter</span>
+          </footer>
+        </div>
+      </main>
+
+      {modal && (
+        <div className="modal-backdrop" onMouseDown={() => !busy && !scanning && setModal('')}>
+          <div className="modal-card" onMouseDown={e => e.stopPropagation()}>
+            <div className="modal-header">
+              <div>
+                <div className="eyebrow">SETTLEWISE</div>
+                <h2>
+                  {modal === 'workspace'
+                    ? 'Create a workspace'
+                    : modal === 'group'
+                    ? 'Create a group'
+                    : modal === 'member'
+                    ? 'Add a group member'
+                    : modal === 'edit-expense'
+                    ? 'Edit expense'
+                    : modal === 'settlement'
+                    ? 'Record a settlement'
+                    : 'Add an expense'}
+                </h2>
+              </div>
+              <button className="icon-button" onClick={() => setModal('')}>
+                <X size={18} />
+              </button>
+            </div>
+
+            {modal === 'workspace' && (
+              <form onSubmit={createWorkspace} className="form-stack">
+                <label>
+                  Workspace name
+                  <input
+                    required
+                    autoFocus
+                    value={workspaceName}
+                    onChange={e => setWorkspaceName(e.target.value)}
+                    placeholder="e.g. Mumbai Flatmates, College Fest 2026"
+                  />
+                </label>
+                <button className="primary-btn full-width" disabled={busy}>
+                  {busy ? 'Creating…' : 'Create workspace'}
+                </button>
+              </form>
+            )}
+
+            {modal === 'group' && (
+              <form onSubmit={createGroup} className="form-stack">
+                <label>
+                  Group icon
+                  <div className="emoji-picker">
+                    {GROUP_EMOJIS.map(em => (
+                      <button
+                        type="button"
+                        key={em}
+                        className={`emoji-chip ${groupForm.emoji === em ? 'selected' : ''}`}
+                        onClick={() => setGroupForm({ ...groupForm, emoji: em })}
+                      >
+                        {em}
+                      </button>
+                    ))}
+                  </div>
+                </label>
+                <label>
+                  Group name
+                  <input
+                    required
+                    autoFocus
+                    value={groupForm.name}
+                    onChange={e => setGroupForm({ ...groupForm, name: e.target.value })}
+                    placeholder="e.g. Goa Trip, Flatmates, College Fest"
+                  />
+                </label>
+                <button className="primary-btn full-width" disabled={busy}>
+                  {busy ? 'Creating…' : 'Create group'}
+                </button>
+              </form>
+            )}
+
+            {modal === 'member' && (
+              <form onSubmit={createMember} className="form-stack">
+                <label>
+                  Member email
+                  <input
+                    required
+                    type="email"
+                    value={memberForm.email}
+                    onChange={e => setMemberForm({ ...memberForm, email: e.target.value })}
+                    placeholder="person@example.com"
+                  />
+                </label>
+                <label>
+                  Role
+                  <select
+                    value={memberForm.role}
+                    onChange={e => setMemberForm({ ...memberForm, role: e.target.value })}
+                  >
+                    <option value="member">Member · add and edit expenses</option>
+                    <option value="viewer">Viewer · read-only access</option>
+                    <option value="admin">Admin · manage roles & delete group</option>
+                  </select>
+                </label>
+                <p className="helper-text">The person must already have a SettleWise account.</p>
+                <button className="primary-btn full-width" disabled={busy}>
+                  Add member
+                </button>
+              </form>
+            )}
+
+            {modal === 'edit-expense' && (
+              <form onSubmit={saveEdit} className="form-stack">
+                <label>
+                  Expense name
+                  <input
+                    required
+                    value={editForm.title}
+                    onChange={e => setEditForm({ ...editForm, title: e.target.value })}
+                  />
+                </label>
+                <label>
+                  Total amount (₹)
+                  <input
+                    required
+                    type="number"
+                    min="0.01"
+                    step="0.01"
+                    value={editForm.total}
+                    onChange={e => setEditForm({ ...editForm, total: e.target.value })}
+                  />
+                </label>
+                <p className="helper-text">
+                  Existing member shares adjust proportionally and the change is logged in the audit trail.
+                </p>
+                <button className="primary-btn full-width" disabled={busy}>
+                  Save changes
+                </button>
+              </form>
+            )}
+
+            {modal === 'settlement' && (
+              <form onSubmit={createSettlement} className="form-stack">
+                <label>
+                  From
+                  <select
+                    required
+                    value={settlementForm.fromUser}
+                    onChange={e =>
+                      setSettlementForm({ ...settlementForm, fromUser: e.target.value })
+                    }
+                  >
+                    <option value="">Choose payer</option>
+                    {members.map(m => (
+                      <option key={m.id} value={m.id}>
+                        {m.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  To
+                  <select
+                    required
+                    value={settlementForm.toUser}
+                    onChange={e =>
+                      setSettlementForm({ ...settlementForm, toUser: e.target.value })
+                    }
+                  >
+                    <option value="">Choose receiver</option>
+                    {members.map(m => (
+                      <option key={m.id} value={m.id}>
+                        {m.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Amount (₹)
+                  <input
+                    required
+                    min="0.01"
+                    step="0.01"
+                    type="number"
+                    value={settlementForm.amount}
+                    onChange={e =>
+                      setSettlementForm({ ...settlementForm, amount: e.target.value })
+                    }
+                  />
+                </label>
+                <button className="primary-btn full-width" disabled={busy}>
+                  Save settlement
+                </button>
+              </form>
+            )}
+
+            {modal === 'expense' && (
+              <form onSubmit={createExpense} className="form-stack expense-form">
+                <div className={`ocr-upload ${scanning ? 'scanning' : ''}`}>
+                  <label className="upload-button">
+                    <ScanLine size={16} />
+                    {scanning ? 'Scanning receipt…' : 'Scan receipt (OCR)'}
+                    <input
+                      type="file"
+                      accept="image/*"
+                      disabled={scanning}
+                      onChange={e => runOcr(e.target.files?.[0])}
+                    />
+                  </label>
+                  <small>
+                    {scanning
+                      ? 'Extracting merchant, items & GST…'
+                      : 'Upload bill photo to auto-fill editable fields.'}
+                  </small>
+                </div>
+
+                <label>
+                  Expense name
+                  <input
+                    required
+                    value={expenseForm.title}
+                    onChange={e => updateExpenseField('title', e.target.value)}
+                    placeholder="Dinner bill, hotel stay, groceries…"
+                  />
+                </label>
+
+                <div className="two-fields">
+                  <label>
+                    Merchant
+                    <input
+                      value={expenseForm.merchant}
+                      onChange={e => updateExpenseField('merchant', e.target.value)}
+                      placeholder="e.g. Truffles, Swiggy"
+                    />
+                  </label>
+                  <label>
+                    Date
+                    <input
+                      type="date"
+                      value={expenseForm.date}
+                      onChange={e => updateExpenseField('date', e.target.value)}
+                    />
+                  </label>
+                </div>
+
+                <div className="two-fields">
+                  <label>
+                    Total amount (₹)
+                    <input
+                      required
+                      type="number"
+                      min="0.01"
+                      step="0.01"
+                      value={expenseForm.total}
+                      onChange={e => updateExpenseField('total', e.target.value)}
+                      placeholder="0.00"
+                    />
+                  </label>
+                  <label>
+                    Category
+                    <select
+                      value={expenseForm.category}
+                      onChange={e => updateExpenseField('category', e.target.value)}
+                    >
+                      {[
+                        'Food',
+                        'Travel',
+                        'Stay',
+                        'Groceries',
+                        'Shopping',
+                        'Transport',
+                        'Utilities',
+                        'Other'
+                      ].map(x => (
+                        <option key={x}>{x}</option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+
+                <div className="two-fields">
+                  <label>
+                    Paid by
+                    <select
+                      value={expenseForm.paidBy}
+                      onChange={e => updateExpenseField('paidBy', e.target.value)}
+                    >
+                      {members.map(m => (
+                        <option key={m.id} value={m.id}>
+                          {m.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    Split method
+                    <select
+                      value={expenseForm.method}
+                      onChange={e => updateExpenseField('method', e.target.value)}
+                    >
+                      <option value="equal">Equal split</option>
+                      <option value="exact">Exact amounts</option>
+                      <option value="percentage">Percentages (%)</option>
+                      <option value="itemized">Itemized + proportional GST</option>
+                    </select>
+                  </label>
+                </div>
+
+                <div className="field-block">
+                  <b>Split between</b>
+                  <div className="check-grid">
+                    {members.map(m => (
+                      <label className="check-option" key={m.id}>
+                        <input
+                          type="checkbox"
+                          checked={expenseForm.participants.includes(m.id)}
+                          onChange={() => toggleParticipant(m.id)}
+                        />
+                        {m.name}
+                      </label>
+                    ))}
+                  </div>
+                </div>
+
+                {expenseForm.method === 'exact' &&
+                  expenseForm.participants.map(id => (
+                    <label key={id}>
+                      {members.find(m => m.id === id)?.name} share (₹)
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={expenseForm.exact[id] || ''}
+                        onChange={e =>
+                          updateExpenseField('exact', {
+                            ...expenseForm.exact,
+                            [id]: e.target.value
+                          })
+                        }
+                      />
+                    </label>
+                  ))}
+
+                {expenseForm.method === 'percentage' &&
+                  expenseForm.participants.map(id => (
+                    <label key={id}>
+                      {members.find(m => m.id === id)?.name} share (%)
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={expenseForm.percentages[id] || ''}
+                        onChange={e =>
+                          updateExpenseField('percentages', {
+                            ...expenseForm.percentages,
+                            [id]: e.target.value
+                          })
+                        }
+                      />
+                    </label>
+                  ))}
+
+                {expenseForm.method === 'itemized' && (
+                  <>
+                    <div className="field-block">
+                      <div className="panel-heading">
+                        <b>Line items (assign dishes/items to members)</b>
+                        <button type="button" className="subtle-button" onClick={addItem}>
+                          <Plus size={14} /> Add item
+                        </button>
+                      </div>
+                      {expenseForm.items.map((item, index) => (
+                        <div className="item-editor" key={index}>
+                          <input
+                            placeholder="Dish / item name"
+                            value={item.name}
+                            onChange={e => updateItem(index, 'name', e.target.value)}
+                          />
+                          <input
+                            type="number"
+                            min="1"
+                            step="1"
+                            placeholder="Qty"
+                            value={item.quantity}
+                            onChange={e => updateItem(index, 'quantity', e.target.value)}
+                          />
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            placeholder="Unit ₹"
+                            value={item.unitPrice}
+                            onChange={e => updateItem(index, 'unitPrice', e.target.value)}
+                          />
+                          <button
+                            type="button"
+                            className="icon-button"
+                            onClick={() =>
+                              updateExpenseField(
+                                'items',
+                                expenseForm.items.filter((_, i) => i !== index)
+                              )
+                            }
+                          >
+                            <X size={15} />
+                          </button>
+                          <div className="item-assignees">
+                            {expenseForm.participants.map(id => (
+                              <label key={id}>
+                                <input
+                                  type="checkbox"
+                                  checked={(item.assignedTo || []).includes(id)}
+                                  onChange={e =>
+                                    updateItem(
+                                      index,
+                                      'assignedTo',
+                                      e.target.checked
+                                        ? [...(item.assignedTo || []), id]
+                                        : (item.assignedTo || []).filter(x => x !== id)
+                                    )
+                                  }
+                                />
+                                {members.find(m => m.id === id)?.name}
+                              </label>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="two-fields">
+                      <label>
+                        GST / Tax (₹ — split proportionally)
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={expenseForm.tax}
+                          onChange={e => updateExpenseField('tax', e.target.value)}
+                        />
+                      </label>
+                      <label>
+                        Delivery / Fee (₹ — split proportionally)
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={expenseForm.delivery}
+                          onChange={e => updateExpenseField('delivery', e.target.value)}
+                        />
+                      </label>
+                    </div>
+                  </>
+                )}
+
+                {splitDiagnostic && (
+                  <div className={`split-summary-bar ${splitDiagnostic.valid ? '' : 'mismatch'}`}>
+                    <span>{splitDiagnostic.label}</span>
+                    <strong>{splitDiagnostic.valid ? 'Balanced ✓' : 'Check totals'}</strong>
+                  </div>
+                )}
+
+                <button
+                  className="primary-btn full-width"
+                  disabled={busy || scanning || !expenseForm.participants.length}
+                >
+                  {busy ? 'Saving…' : 'Save expense'}
+                </button>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+
+      {notice && <div className="toast">{notice}</div>}
+    </div>
+  );
+}
+
+function Metric({ icon, label, value, tone = '' }) {
+  return (
+    <div className={`metric-card ${tone}`}>
+      <div className="metric-icon">{icon}</div>
+      <span>{label}</span>
+      <strong>{value}</strong>
+    </div>
+  );
+}
+
+function EmptyMessage({ text }) {
+  return <div className="empty-message">{text}</div>;
+}
+
+function ExpenseList({ expenses, members, detailed = false, onEdit }) {
+  if (!expenses.length) {
+    return <EmptyMessage text="No expenses yet. Add the first one or scan a receipt." />;
+  }
+  return (
+    <div className="expense-list">
+      {expenses.map(expense => (
+        <div className="expense-row" key={expense.id}>
+          <div className="expense-icon">
+            <Receipt size={16} />
+          </div>
+          <div className="expense-copy">
+            <b>{expense.title}</b>
+            <small>
+              {expense.merchant || expense.category || 'Expense'} · Paid by{' '}
+              {expense.paid_by_name ||
+                members.find(m => m.id === expense.paid_by)?.name ||
+                'Member'}
+            </small>
+          </div>
+          {detailed && <span className="expense-category">{expense.split_method || 'equal'}</span>}
+          <strong>{money(expense.amount)}</strong>
+          {onEdit && (
+            <button className="subtle-button edit-expense" onClick={() => onEdit(expense)}>
+              Edit
+            </button>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}

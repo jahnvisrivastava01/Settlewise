@@ -1,0 +1,27 @@
+# Dependencies (both client and server)
+node_modules/
+client/node_modules/
+server/node_modules/
+
+# Environment variables & secrets (keeps your DB password & JWT_SECRET off GitHub)
+.env
+.env.*
+!.env.example
+server/.env
+client/.env
+
+# Production builds & caches
+client/dist/
+client/build/
+.vite/
+
+# OCR & temporary uploads
+*.traineddata
+
+# Logs & OS files
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.DS_Store
+Thumbs.db
+.vscode/
