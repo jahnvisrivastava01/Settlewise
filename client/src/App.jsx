@@ -3,11 +3,20 @@ import {
   Activity, ArrowLeftRight, ArrowUpRight, Check, ChevronDown,
   LayoutDashboard, LogOut, Moon, Plus, Receipt,
   Sun, Users, Wallet, X, RefreshCw, Trash2, UserPlus, ScanLine,
-  Scale, Sparkles, FolderPlus, ShieldCheck, Lock, Percent
+  Scale, Sparkles, FolderPlus, BarChart3
 } from 'lucide-react';
+
+import {
+  loginWithGoogle,
+  loginWithEmail,
+  registerWithEmail,
+  resetPassword,
+  logoutFirebase
+} from './firebase';
 
 const API = 'http://localhost:4000/api';
 const GROUP_EMOJIS = ['✦', '🏠', '✈️', '🎉', '🍕', '🏔️', '🎓', '💼'];
+const CHART_COLORS = ['#68803c', '#3b82f6', '#e07a5f', '#8b5cf6', '#eab308', '#14b8a6', '#ec4899'];
 
 const WHY_PILLARS = [
   {
@@ -73,6 +82,9 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [notice, setNotice] = useState('');
+  const [selectedCategory, setSelectedCategory] = useState('All');
+  const [hoveredSlice, setHoveredSlice] = useState(null);
+  const [hoveredMember, setHoveredMember] = useState(null);
   const [memberForm, setMemberForm] = useState({ email: '', role: 'member' });
   const [groupForm, setGroupForm] = useState({ name: '', emoji: '✦' });
   const [workspaceName, setWorkspaceName] = useState('');
@@ -119,6 +131,7 @@ export default function App() {
     async selected => {
       if (!selected?.id) return;
       setGroup(selected);
+      setSelectedCategory('All');
       try {
         const [m, e, b, s, a] = await Promise.all([
           request(`/groups/${selected.id}/members`),
@@ -180,7 +193,8 @@ export default function App() {
     if (token) loadApp();
   }, [token]);
 
-  const signOut = () => {
+  const signOut = async () => {
+    await logoutFirebase().catch(() => {});
     localStorage.removeItem('settlewise-token');
     localStorage.removeItem('settlewise-user');
     setToken('');
@@ -191,17 +205,123 @@ export default function App() {
     setGroup(null);
   };
 
+  const completeFirebaseSession = async ({ idToken, name }) => {
+    const result = await request('/auth/firebase', {
+      method: 'POST',
+      body: JSON.stringify({ idToken, name })
+    });
+    localStorage.setItem('settlewise-token', result.token);
+    localStorage.setItem('settlewise-user', JSON.stringify(result.user));
+    setUser(result.user);
+    setToken(result.token);
+  };
+
+  const handleGoogleLogin = async () => {
+    setBusy(true);
+    try {
+      const fb = await loginWithGoogle();
+      await completeFirebaseSession(fb);
+      flash('Signed in with Google.');
+    } catch (error) {
+      flash(error.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const submitAuth = async event => {
     event.preventDefault();
     setBusy(true);
     try {
-      const endpoint = authMode === 'register' ? '/auth/register' : '/auth/login';
-      const result = await request(endpoint, { method: 'POST', body: JSON.stringify(authForm) });
-      localStorage.setItem('settlewise-token', result.token);
-      localStorage.setItem('settlewise-user', JSON.stringify(result.user));
-      setUser(result.user);
-      setToken(result.token);
-      flash(authMode === 'register' ? 'Your workspace is ready.' : 'Welcome back.');
+      const fb =
+        authMode === 'register'
+          ? await registerWithEmail(authForm.name, authForm.email, authForm.password)
+          : await loginWithEmail(authForm.email, authForm.password);
+      await completeFirebaseSession(fb);
+      flash(authMode === 'register' ? 'Account created via Firebase.' : 'Welcome back.');
+    } catch (error) {
+      flash(error.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleForgotPassword = async () => {
+    if (!authForm.email) {
+      flash('Enter your email address above first.');
+      return;
+    }
+    try {
+      await resetPassword(authForm.email);
+      flash('Password reset link sent to your email.');
+    } catch (error) {
+      flash(error.message);
+    }
+  };
+
+  // Seed a sample group with realistic expenses so first-time users never land on a confusing blank screen
+  const createSampleDemo = async () => {
+    if (!workspace?.id || !user?.id) return;
+    setBusy(true);
+    try {
+      const created = await request('/groups', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: 'Weekend Getaway (Sample)',
+          emoji: '✈️',
+          workspaceId: workspace.id
+        })
+      });
+
+      const sampleExpenses = [
+        {
+          title: 'Boutique Villa Stay',
+          merchant: 'Coastal Stays',
+          date: new Date().toISOString().slice(0, 10),
+          total: 4800,
+          category: 'Stay',
+          method: 'equal',
+          paidBy: user.id,
+          participants: [user.id]
+        },
+        {
+          title: 'Seafood Dinner + GST',
+          merchant: 'Harbor Kitchen',
+          date: new Date().toISOString().slice(0, 10),
+          total: 1680,
+          category: 'Food',
+          method: 'itemized',
+          paidBy: user.id,
+          tax: 80,
+          delivery: 0,
+          participants: [user.id],
+          items: [
+            { name: 'Grilled Platter', quantity: 1, unitPrice: 950, assignedTo: [user.id] },
+            { name: 'Woodfire Pizza', quantity: 1, unitPrice: 650, assignedTo: [user.id] }
+          ]
+        },
+        {
+          title: 'Airport Cab & Fuel',
+          merchant: 'City Cabs',
+          date: new Date().toISOString().slice(0, 10),
+          total: 920,
+          category: 'Transport',
+          method: 'equal',
+          paidBy: user.id,
+          participants: [user.id]
+        }
+      ];
+
+      for (const exp of sampleExpenses) {
+        await request(`/groups/${created.id}/expenses`, {
+          method: 'POST',
+          body: JSON.stringify(exp)
+        });
+      }
+
+      setGroups(prev => [created, ...prev]);
+      await loadGroup(created);
+      flash('Sample group loaded — add friends under Groups to split!');
     } catch (error) {
       flash(error.message);
     } finally {
@@ -490,6 +610,32 @@ export default function App() {
     [balances, user?.id]
   );
 
+  // Category analytics for interactive donut & filterable bar chart
+  const categoryStats = useMemo(() => {
+    const map = new Map();
+    for (const exp of expenses) {
+      const cat = exp.category || 'Other';
+      map.set(cat, (map.get(cat) || 0) + Number(exp.amount || 0));
+    }
+    const entries = [...map.entries()]
+      .map(([name, amount], idx) => ({
+        name,
+        amount,
+        pct: totalSpent > 0 ? (amount / totalSpent) * 100 : 0,
+        color: CHART_COLORS[idx % CHART_COLORS.length]
+      }))
+      .sort((a, b) => b.amount - a.amount);
+    return entries;
+  }, [expenses, totalSpent]);
+
+  const filteredExpenses = useMemo(
+    () =>
+      selectedCategory === 'All'
+        ? expenses
+        : expenses.filter(e => (e.category || 'Other') === selectedCategory),
+    [expenses, selectedCategory]
+  );
+
   const splitDiagnostic = useMemo(() => {
     const target = Number(expenseForm.total || 0);
     if (expenseForm.method === 'exact') {
@@ -534,26 +680,65 @@ export default function App() {
     return (
       <div className="auth-shell">
         <div className="auth-split">
-          <div className="auth-showcase">
-            <div className="eyebrow">WHY SETTLEWISE?</div>
-            <h2>Beyond basic IOU trackers. Built like a real fintech ledger.</h2>
-            <p className="muted">
-              Standard bill splitters leave groups untangling circular debts, calculating GST by hand, and losing track of edits. SettleWise automates the hard math and governance.
-            </p>
-            <div className="why-list">
-              {WHY_PILLARS.map(item => (
-                <div className="why-item" key={item.title}>
-                  <span className="why-tag">{item.tag}</span>
-                  <b>{item.title}</b>
-                  <small>{item.solution}</small>
+          {/* Left Panel: Tight, Balanced Animated Interactive Ledger Preview */}
+          <div className="auth-visual-panel">
+            <div className="visual-orb orb-1" />
+            <div className="visual-orb orb-2" />
+
+            <div className="visual-header">
+              <span className="visual-pill">✦ LIVE LEDGER ENGINE</span>
+              <h2>Split bills, scan receipts, settle in one tap.</h2>
+              <p className="muted">
+                Automated itemized GST splits, Tesseract receipt OCR, and minimum-transfer settlements.
+              </p>
+            </div>
+
+            <div className="visual-stage">
+              <div className="demo-card receipt-demo">
+                <div className="scan-beam" />
+                <div className="demo-card-row">
+                  <span className="demo-badge">OCR SCAN</span>
+                  <small>GST + Proportional Split</small>
                 </div>
-              ))}
+                <div className="demo-title">
+                  <b>Group Dinner · Weekend Trip</b>
+                  <strong>₹2,400.00</strong>
+                </div>
+                <div className="demo-chips">
+                  <span>Item 1 ₹650 → Member A</span>
+                  <span>Item 2 ₹850 → Member B</span>
+                  <span>GST 5% auto-split</span>
+                </div>
+              </div>
+
+              <div className="flow-connector">
+                <span className="flow-line" />
+                <span className="flow-pill">Min-Cash-Flow · 3 debts → 1 transfer</span>
+              </div>
+
+              <div className="demo-card settlement-demo">
+                <div className="demo-transfer">
+                  <div className="demo-avatar">B</div>
+                  <div className="demo-transfer-copy">
+                    <b>Member B pays Member A</b>
+                    <small>Simplified group settlement</small>
+                  </div>
+                  <strong>₹800.00</strong>
+                  <span className="demo-settled-badge">
+                    <Check size={12} /> Settled
+                  </span>
+                </div>
+              </div>
             </div>
           </div>
 
+          {/* Right Panel: Google + Firebase Email Login */}
           <div className="auth-card">
             <div className="auth-card-top">
-              <div className="brand-mark">s</div>
+              <div className="brand">
+                <div className="brand-mark">s</div>
+                <span>settlewise</span>
+              </div>
               <button
                 type="button"
                 className="icon-button theme-button"
@@ -563,9 +748,30 @@ export default function App() {
                 {theme === 'light' ? <Moon size={16} /> : <Sun size={16} />}
               </button>
             </div>
+
             <div className="eyebrow">SHARED EXPENSES, SIMPLIFIED</div>
             <h1>{authMode === 'login' ? 'Welcome back.' : 'Create your account.'}</h1>
-            <p className="muted">Multi-tenant group splits, receipt OCR & min-cash-flow settlements.</p>
+            <p className="muted">Sign in to manage groups, scan bills, and simplify debts.</p>
+
+            <button
+              type="button"
+              className="google-btn full-width"
+              disabled={busy}
+              onClick={handleGoogleLogin}
+            >
+              <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true">
+                <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
+                <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>
+                <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/>
+                <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>
+              </svg>
+              Continue with Google
+            </button>
+
+            <div className="auth-divider">
+              <span>or with email</span>
+            </div>
+
             <form onSubmit={submitAuth} className="form-stack">
               {authMode === 'register' && (
                 <label>
@@ -574,7 +780,7 @@ export default function App() {
                     required
                     value={authForm.name}
                     onChange={e => setAuthForm({ ...authForm, name: e.target.value })}
-                    placeholder="Jahnvi Srivastava"
+                    placeholder="Enter your full name"
                   />
                 </label>
               )}
@@ -599,10 +805,22 @@ export default function App() {
                   placeholder="At least 8 characters"
                 />
               </label>
+
+              {authMode === 'login' && (
+                <button
+                  type="button"
+                  className="forgot-link"
+                  onClick={handleForgotPassword}
+                >
+                  Forgot password?
+                </button>
+              )}
+
               <button className="primary-btn full-width" disabled={busy}>
                 {busy ? 'Please wait…' : authMode === 'login' ? 'Sign in' : 'Create account'}
               </button>
             </form>
+
             <button
               className="link-button"
               onClick={() => setAuthMode(authMode === 'login' ? 'register' : 'login')}
@@ -625,7 +843,6 @@ export default function App() {
         <div className="brand">
           <div className="brand-mark">s</div>
           <span>settlewise</span>
-          
         </div>
 
         <div className="workspace-switcher">
@@ -753,7 +970,7 @@ export default function App() {
                     ? 'PROBLEM STATEMENT & ARCHITECTURE'
                     : group
                     ? `${group.emoji || '✦'}  ${group.name} · ${myRole.toUpperCase()}`
-                    : 'YOUR MONEY, IN GOOD COMPANY'}
+                    : 'WELCOME TO SETTLEWISE'}
                 </div>
                 <h1>
                   {page === 'Overview'
@@ -829,7 +1046,7 @@ export default function App() {
                         <tr>
                           <th>Capability</th>
                           <th>Standard Split Trackers</th>
-                          <th>SettleWise Pro</th>
+                          <th>SettleWise</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -846,19 +1063,42 @@ export default function App() {
                 </section>
               </div>
             ) : !groups.length ? (
-              <section className="empty-state">
-                <div className="empty-icon">
-                  <Users size={24} />
+              <section className="onboarding-card">
+                <div className="onboarding-top">
+                  <div className="empty-icon">
+                    <Sparkles size={24} />
+                  </div>
+                  <div className="eyebrow">QUICK START · 3 SIMPLE STEPS</div>
+                  <h2>Welcome to SettleWise! Start your first ledger</h2>
+                  <p className="muted">
+                    You don’t have any groups in this workspace yet. Create your own group or load a ready-made sample trip to test the charts, OCR, and settlements right away.
+                  </p>
+                  <div className="inline-actions" style={{ justifyContent: 'center', marginTop: 18 }}>
+                    <button className="primary-btn" disabled={busy} onClick={() => setModal('group')}>
+                      <Plus size={16} /> Create your first group
+                    </button>
+                    <button className="subtle-button" disabled={busy} onClick={createSampleDemo}>
+                      <BarChart3 size={15} /> {busy ? 'Loading sample…' : 'Load sample trip'}
+                    </button>
+                  </div>
                 </div>
-                <h2>Create your first group</h2>
-                <p>Start with Flatmates, a Goa Trip, College Fest, or any shared budget.</p>
-                <div className="inline-actions" style={{ justifyContent: 'center' }}>
-                  <button className="primary-btn" onClick={() => setModal('group')}>
-                    <Plus size={16} /> Create a group
-                  </button>
-                  <button className="subtle-button" onClick={() => setPage('Why SettleWise')}>
-                    <Sparkles size={15} /> Why SettleWise?
-                  </button>
+
+                <div className="onboarding-steps">
+                  <div className="step-box">
+                    <span className="step-num">1</span>
+                    <b>Create a Group</b>
+                    <small>Set up a trip, flat, or event circle where you are automatically the Admin.</small>
+                  </div>
+                  <div className="step-box">
+                    <span className="step-num">2</span>
+                    <b>Invite Members</b>
+                    <small>Add friends by email under Groups and assign Admin, Member, or Viewer roles.</small>
+                  </div>
+                  <div className="step-box">
+                    <span className="step-num">3</span>
+                    <b>Scan & Simplify</b>
+                    <small>Add bills or scan receipts—SettleWise graphs spending and minimizes payouts.</small>
+                  </div>
                 </div>
               </section>
             ) : (
@@ -880,6 +1120,24 @@ export default function App() {
                         value={transfers.length}
                       />
                     </section>
+
+                    {/* Interactive Charts Row */}
+                    <div className="content-grid" style={{ marginBottom: 16 }}>
+                      <CategoryDonutChart
+                        stats={categoryStats}
+                        total={totalSpent}
+                        selected={selectedCategory}
+                        hovered={hoveredSlice}
+                        onHover={setHoveredSlice}
+                        onSelect={cat => setSelectedCategory(prev => (prev === cat ? 'All' : cat))}
+                      />
+
+                      <MemberBalanceChart
+                        balances={balances}
+                        hovered={hoveredMember}
+                        onHover={setHoveredMember}
+                      />
+                    </div>
 
                     <div className="content-grid">
                       <section className="panel">
@@ -917,29 +1175,34 @@ export default function App() {
                       <section className="panel">
                         <div className="panel-heading">
                           <div>
-                            <h2>Recent expenses</h2>
-                            <p>Latest bills & OCR scans</p>
+                            <h2>
+                              {selectedCategory === 'All'
+                                ? 'Recent expenses'
+                                : `${selectedCategory} expenses`}
+                            </h2>
+                            <p>
+                              {selectedCategory === 'All'
+                                ? 'Click any chart slice to filter by category'
+                                : `Filtered by ${selectedCategory}`}
+                            </p>
                           </div>
-                          <button className="subtle-button" onClick={() => setPage('Expenses')}>
-                            View all
-                          </button>
+                          <div className="inline-actions">
+                            {selectedCategory !== 'All' && (
+                              <button
+                                className="subtle-button"
+                                onClick={() => setSelectedCategory('All')}
+                              >
+                                Clear filter
+                              </button>
+                            )}
+                            <button className="subtle-button" onClick={() => setPage('Expenses')}>
+                              View all
+                            </button>
+                          </div>
                         </div>
-                        <ExpenseList expenses={expenses.slice(0, 5)} members={members} />
+                        <ExpenseList expenses={filteredExpenses.slice(0, 5)} members={members} />
                       </section>
                     </div>
-
-                    <section className="panel why-banner">
-                      <div>
-                        <div className="eyebrow">ENGINEERED FOR FAIRNESS & AUDITABILITY</div>
-                        <h2>Why SettleWise?</h2>
-                        <p className="muted">
-                          Solves circular debt webs with min-cash-flow graphs, allocates GST/delivery proportionally on itemized bills, parses receipts via OCR, and locks history with an immutable PostgreSQL trigger.
-                        </p>
-                      </div>
-                      <button className="subtle-button" onClick={() => setPage('Why SettleWise')}>
-                        Explore architecture <ArrowUpRight size={15} />
-                      </button>
-                    </section>
                   </>
                 )}
 
@@ -1092,6 +1355,11 @@ export default function App() {
                           ))}
                         </div>
                       </section>
+                    )}
+
+                    {/* Interactive Debt Flow Graph */}
+                    {transfers.length > 0 && (
+                      <DebtFlowGraph transfers={transfers} />
                     )}
 
                     <div className="content-grid">
@@ -1295,7 +1563,7 @@ export default function App() {
                     autoFocus
                     value={groupForm.name}
                     onChange={e => setGroupForm({ ...groupForm, name: e.target.value })}
-                    placeholder="e.g. Goa Trip, Flatmates, College Fest"
+                    placeholder="e.g. Weekend Trip, Flatmates, College Fest"
                   />
                 </label>
                 <button className="primary-btn full-width" disabled={busy}>
@@ -1455,7 +1723,7 @@ export default function App() {
                     <input
                       value={expenseForm.merchant}
                       onChange={e => updateExpenseField('merchant', e.target.value)}
-                      placeholder="e.g. Truffles, Swiggy"
+                      placeholder="e.g. Restaurant, Grocery Store"
                     />
                   </label>
                   <label>
@@ -1697,6 +1965,203 @@ export default function App() {
 
       {notice && <div className="toast">{notice}</div>}
     </div>
+  );
+}
+
+/* Interactive Category Donut & Filter Chart */
+function CategoryDonutChart({ stats, total, selected, hovered, onHover, onSelect }) {
+  const radius = 56;
+  const circumference = 2 * Math.PI * radius;
+  let cumulative = 0;
+  const activeItem =
+    stats.find(s => s.name === (hovered || (selected !== 'All' ? selected : ''))) || null;
+
+  return (
+    <section className="panel">
+      <div className="panel-heading">
+        <div>
+          <h2>Spending by category</h2>
+          <p>Hover to inspect · click a category to filter expenses</p>
+        </div>
+      </div>
+
+      {!stats.length ? (
+        <EmptyMessage text="Add expenses to see interactive category analytics." />
+      ) : (
+        <div className="chart-split">
+          <div className="donut-wrap">
+            <svg viewBox="0 0 150 150" className="donut-svg">
+              <circle
+                cx="75"
+                cy="75"
+                r={radius}
+                fill="none"
+                stroke="var(--line)"
+                strokeWidth="18"
+              />
+              {stats.map(slice => {
+                const dash = (slice.pct / 100) * circumference;
+                const offset = -cumulative;
+                cumulative += dash;
+                const isHighlighted =
+                  hovered === slice.name || selected === slice.name;
+                return (
+                  <circle
+                    key={slice.name}
+                    cx="75"
+                    cy="75"
+                    r={radius}
+                    fill="none"
+                    stroke={slice.color}
+                    strokeWidth={isHighlighted ? '22' : '18'}
+                    strokeDasharray={`${Math.max(dash - 2, 1)} ${circumference}`}
+                    strokeDashoffset={offset}
+                    transform="rotate(-90 75 75)"
+                    className="donut-segment"
+                    onMouseEnter={() => onHover(slice.name)}
+                    onMouseLeave={() => onHover(null)}
+                    onClick={() => onSelect(slice.name)}
+                  />
+                );
+              })}
+            </svg>
+            <div className="donut-center">
+              <small>{activeItem ? activeItem.name : 'Total Spend'}</small>
+              <b>{money(activeItem ? activeItem.amount : total)}</b>
+              {activeItem && <span>{activeItem.pct.toFixed(0)}%</span>}
+            </div>
+          </div>
+
+          <div className="chart-legend">
+            {stats.map(slice => {
+              const isSelected = selected === slice.name;
+              return (
+                <button
+                  type="button"
+                  key={slice.name}
+                  className={`legend-row ${isSelected ? 'active' : ''}`}
+                  onMouseEnter={() => onHover(slice.name)}
+                  onMouseLeave={() => onHover(null)}
+                  onClick={() => onSelect(slice.name)}
+                >
+                  <span className="legend-dot" style={{ background: slice.color }} />
+                  <span className="legend-name">{slice.name}</span>
+                  <div className="legend-bar-track">
+                    <div
+                      className="legend-bar-fill"
+                      style={{ width: `${slice.pct}%`, background: slice.color }}
+                    />
+                  </div>
+                  <b>{money(slice.amount)}</b>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
+/* Interactive Member Paid vs. Share Comparison Bar Chart */
+function MemberBalanceChart({ balances, hovered, onHover }) {
+  const maxVal = useMemo(
+    () =>
+      Math.max(
+        1,
+        ...balances.flatMap(b => [Number(b.total_paid || 0), Number(b.total_owed || 0)])
+      ),
+    [balances]
+  );
+
+  return (
+    <section className="panel">
+      <div className="panel-heading">
+        <div>
+          <h2>Paid vs. fair share</h2>
+          <p>Hover over any member to compare contributions against share</p>
+        </div>
+        <div className="bar-legend-keys">
+          <span><i style={{ background: 'var(--accent)' }} /> Paid</span>
+          <span><i style={{ background: '#3b82f6' }} /> Share</span>
+        </div>
+      </div>
+
+      {!balances.length ? (
+        <EmptyMessage text="Member contribution bars will appear once expenses are added." />
+      ) : (
+        <div className="member-bars">
+          {balances.map(b => {
+            const paidPct = (Number(b.total_paid || 0) / maxVal) * 100;
+            const owedPct = (Number(b.total_owed || 0) / maxVal) * 100;
+            const isHovered = hovered === b.id;
+            return (
+              <div
+                key={b.id}
+                className={`member-bar-group ${isHovered ? 'hovered' : ''}`}
+                onMouseEnter={() => onHover(b.id)}
+                onMouseLeave={() => onHover(null)}
+              >
+                <div className="member-bar-head">
+                  <b>{b.name}</b>
+                  <small>
+                    Paid {money(b.total_paid)} · Share {money(b.total_owed)}
+                  </small>
+                </div>
+                <div className="dual-track">
+                  <div className="track-bar paid" style={{ width: `${Math.max(paidPct, 2)}%` }} />
+                </div>
+                <div className="dual-track">
+                  <div className="track-bar owed" style={{ width: `${Math.max(owedPct, 2)}%` }} />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
+}
+
+/* Interactive Debt Simplification Graph */
+function DebtFlowGraph({ transfers }) {
+  const [activeIdx, setActiveIdx] = useState(null);
+
+  return (
+    <section className="panel" style={{ marginBottom: 16 }}>
+      <div className="panel-heading">
+        <div>
+          <h2>Interactive settlement flow graph</h2>
+          <p>Hover over any transfer edge to inspect simplified payout paths</p>
+        </div>
+      </div>
+      <div className="debt-graph-grid">
+        {transfers.map((t, idx) => (
+          <div
+            key={`${t.fromUser}-${t.toUser}-${idx}`}
+            className={`debt-edge-card ${activeIdx === idx ? 'active' : ''}`}
+            onMouseEnter={() => setActiveIdx(idx)}
+            onMouseLeave={() => setActiveIdx(null)}
+          >
+            <div className="debt-node payer">
+              <span>{t.fromName?.slice(0, 1).toUpperCase()}</span>
+              <b>{t.fromName}</b>
+            </div>
+            <div className="debt-arrow-box">
+              <strong>{money(t.amount)}</strong>
+              <div className="debt-arrow-line">
+                <span className="debt-pulse" />
+              </div>
+              <small>Direct payout</small>
+            </div>
+            <div className="debt-node receiver">
+              <span>{t.toName?.slice(0, 1).toUpperCase()}</span>
+              <b>{t.toName}</b>
+            </div>
+          </div>
+        ))}
+      </div>
+    </section>
   );
 }
 

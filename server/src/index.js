@@ -7,6 +7,7 @@ import { createWorker } from 'tesseract.js';
 import 'dotenv/config';
 import { pool } from './db.js';
 import { auth } from './middleware/auth.js';
+import { firebaseAuth } from './firebaseAdmin.js';
 import { simplifyDebts } from './utils/simplifyDebts.js';
 import { registerAdvancedRoutes } from './advancedRoutes.js';
 
@@ -15,39 +16,45 @@ app.use(cors({ origin: process.env.CLIENT_ORIGIN || 'http://localhost:5173' }));
 app.use(express.json());
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } });
-const tokenFor = u => jwt.sign({ id: u.id, email: u.email }, process.env.JWT_SECRET, { expiresIn: '2h' });
+const tokenFor = u => jwt.sign({ id: u.id, email: u.email }, process.env.JWT_SECRET, { expiresIn: '7d' });
 
-app.post('/api/auth/register', async (req, res) => {
+// Firebase ID Token -> PostgreSQL User + Workspace Sync
+app.post('/api/auth/firebase', async (req, res) => {
   try {
-    const { name, email, password } = req.body;
-    if (!name || !email || !password || password.length < 8) {
-      return res.status(400).json({ error: 'Name, email and 8+ character password required.' });
-    }
-    const hash = await bcrypt.hash(password, 12);
-    const c = await pool.query(
-      'INSERT INTO users(name,email,password_hash) VALUES($1,$2,$3) RETURNING id,name,email',
-      [name.trim(), email.toLowerCase().trim(), hash]
-    );
-    const u = c.rows[0];
-    const w = await pool.query(
-      'INSERT INTO workspaces(name,created_by) VALUES($1,$2) RETURNING id',
-      [`${name.trim().split(' ')[0]}'s Workspace`, u.id]
-    );
-    await pool.query("INSERT INTO memberships(workspace_id,user_id,role) VALUES($1,$2,'owner')", [w.rows[0].id, u.id]);
-    res.status(201).json({ token: tokenFor(u), user: u, workspaceId: w.rows[0].id });
-  } catch (e) {
-    res.status(400).json({ error: e.code === '23505' ? 'Email already registered.' : 'Could not create account.' });
-  }
-});
+    const { idToken, name: providedName } = req.body;
+    if (!idToken) return res.status(400).json({ error: 'Firebase ID token is required.' });
 
-app.post('/api/auth/login', async (req, res) => {
-  const { email, password } = req.body;
-  const c = await pool.query('SELECT * FROM users WHERE email=$1', [String(email || '').toLowerCase().trim()]);
-  const u = c.rows[0];
-  if (!u || !(await bcrypt.compare(password || '', u.password_hash))) {
-    return res.status(401).json({ error: 'Invalid email or password.' });
+    const decoded = await firebaseAuth.verifyIdToken(idToken);
+    const email = String(decoded.email || '').toLowerCase().trim();
+    if (!email) return res.status(400).json({ error: 'Firebase account has no email address.' });
+
+    const displayName = (providedName || decoded.name || email.split('@')[0]).trim();
+
+    let existing = await pool.query('SELECT id, name, email FROM users WHERE email = $1', [email]);
+    let user = existing.rows[0];
+
+    if (!user) {
+      const placeholderHash = await bcrypt.hash(`firebase:${decoded.uid}:${Date.now()}`, 10);
+      const created = await pool.query(
+        'INSERT INTO users(name, email, password_hash) VALUES($1, $2, $3) RETURNING id, name, email',
+        [displayName, email, placeholderHash]
+      );
+      user = created.rows[0];
+
+      const ws = await pool.query(
+        'INSERT INTO workspaces(name, created_by) VALUES($1, $2) RETURNING id',
+        [`${displayName.split(' ')[0]}'s Workspace`, user.id]
+      );
+      await pool.query(
+        "INSERT INTO memberships(workspace_id, user_id, role) VALUES($1, $2, 'owner')",
+        [ws.rows[0].id, user.id]
+      );
+    }
+
+    res.json({ token: tokenFor(user), user });
+  } catch (err) {
+    res.status(401).json({ error: err.message || 'Firebase authentication failed.' });
   }
-  res.json({ token: tokenFor(u), user: { id: u.id, name: u.name, email: u.email } });
 });
 
 app.get('/api/health', (_, res) => res.json({ status: 'ok' }));
