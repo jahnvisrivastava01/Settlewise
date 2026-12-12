@@ -2451,3 +2451,40 @@ footer b {
     grid-template-columns: 1fr;
   }
 }
+
+/* Mobile fix for settlement demo card overlap (₹800.00 colliding with Member A) */
+.demo-transfer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.demo-transfer-copy {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.demo-transfer strong,
+.demo-settled-badge {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+@media (max-width: 520px) {
+  .demo-transfer {
+    flex-wrap: wrap;
+    row-gap: 10px;
+  }
+
+  .demo-transfer-copy {
+    flex: 1 1 calc(100% - 48px);
+  }
+
+  .demo-transfer strong {
+    margin-left: 44px;
+  }
+
+  .demo-settled-badge {
+    margin-left: auto;
+  }
+}

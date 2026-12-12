@@ -21,7 +21,33 @@ const authLimiter = createRateLimiter({ windowMs: 60_000, max: 20 });
 const ocrLimiter = createRateLimiter({ windowMs: 60_000, max: 12 });
 
 const app = express();
-app.use(cors({ origin: process.env.CLIENT_ORIGIN || 'http://localhost:5173' }));
+
+// Render runs behind a proxy; needed for correct client IPs (rate limiting)
+app.set('trust proxy', 1);
+
+// ---- CORS ----
+// CLIENT_ORIGIN can be a comma-separated list, e.g.
+// https://your-app.vercel.app,http://localhost:5173
+const allowedOrigins = (process.env.CLIENT_ORIGIN || 'http://localhost:5173')
+  .split(',')
+  .map(o => o.trim().replace(/\/$/, ''))
+  .filter(Boolean);
+
+const corsOptions = {
+  origin(origin, cb) {
+    // allow requests with no Origin (curl, health checks, server-to-server)
+    if (!origin || allowedOrigins.includes(origin)) return cb(null, true);
+    console.warn(`CORS blocked origin: ${origin}. Allowed: ${allowedOrigins.join(', ')}`);
+    return cb(null, false);
+  },
+  credentials: true,
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization']
+};
+
+app.use(cors(corsOptions));
+app.options('*', cors(corsOptions)); // handle preflight for all routes
+
 app.use(express.json());
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } });
@@ -62,6 +88,7 @@ app.post('/api/auth/firebase', authLimiter, async (req, res) => {
 
     res.json({ token: tokenFor(user), user });
   } catch (err) {
+    console.error('Firebase auth error:', err.message);
     res.status(401).json({ error: err.message || 'Firebase authentication failed.' });
   }
 });
@@ -241,4 +268,11 @@ app.post('/api/receipts/ocr', ocrLimiter, upload.single('receipt'), async (req, 
 registerAdvancedRoutes(app, pool, auth);
 registerRealtimeAndRails(app, pool, auth);
 
-app.listen(process.env.PORT || 4000, () => console.log(`SettleWise API running on ${process.env.PORT || 4000}`));
+// Last-resort error handler so crashes return JSON instead of hanging
+app.use((err, _req, res, _next) => {
+  console.error('Unhandled error:', err);
+  res.status(500).json({ error: 'Internal server error.' });
+});
+
+const PORT = process.env.PORT || 4000;
+app.listen(PORT, () => console.log(`SettleWise API running on ${PORT}`));
