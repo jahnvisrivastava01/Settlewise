@@ -195,7 +195,8 @@ export default function App() {
           wsList.find(x => x.id === (preferredWsId || workspace?.id)) || wData.current || wsList[0] || null;
         setWorkspace(activeWs);
 
-        const wsGroups = activeWs ? g.filter(item => item.workspace_id === activeWs.id) : g;
+       const wsGroups = (activeWs ? g.filter(item => item.workspace_id === activeWs.id) : g)
+       .filter(item => !item.is_archived && !/\(sample\)/i.test(item.name));
         setGroups(wsGroups);
         if (wsGroups.length) {
           const current = wsGroups.find(x => x.id === group?.id) || wsGroups[0];
