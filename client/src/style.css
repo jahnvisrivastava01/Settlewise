@@ -230,9 +230,41 @@ input, select {
   font-weight: 700;
 }
 
+.nav-caption, .sidebar-note {
+  display: none;
+}
+
+/* Workspace switcher: compact chip in the top bar */
 .workspace-switcher {
-  position: relative;
-  margin-bottom: 22px;
+  display: block;
+  width: 168px;
+  margin: 0 6px 0 0;
+}
+
+.workspace-chip {
+  height: 40px;
+  padding: 0 10px;
+}
+
+.workspace-chip .workspace-avatar,
+.workspace-chip span {
+  display: none;
+}
+
+/* Dropdown floats over the page so the scrolling bar can't clip it */
+.workspace-menu {
+  position: fixed;
+  top: calc(env(safe-area-inset-top, 0px) + 58px);
+  left: 12px;
+  right: 12px;
+  max-height: 60vh;
+  max-height: 60dvh;
+  overflow-y: auto;
+  z-index: 40;
+}
+
+.workspace-menu-item {
+  min-height: 44px;
 }
 
 .workspace-chip {
