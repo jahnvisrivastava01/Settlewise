@@ -15,43 +15,63 @@ import {
   logoutFirebase
 } from './firebase';
 
-const API = 'http://localhost:4000/api';
+const API = import.meta.env.VITE_API_URL || 'http://localhost:4000/api';
 const GROUP_EMOJIS = ['✦', '🏠', '✈️', '🎉', '🍕', '🏔️', '🎓', '💼'];
 const CHART_COLORS = ['#68803c', '#3b82f6', '#e07a5f', '#8b5cf6', '#eab308', '#14b8a6', '#ec4899'];
 
 const WHY_PILLARS = [
   {
-    tag: 'GRAPH ALGORITHM',
-    title: 'Minimum-Transaction Debt Simplification',
-    problem: 'Circular IOUs (A → B → C → A) force redundant UPI and bank transfers.',
-    solution: 'Computes net balances (paid − owed) and uses a greedy min-cash-flow algorithm to collapse group debts into the fewest possible transfers.'
+    tag: 'GRAPH ALGORITHM & UPI RAILS',
+    title: 'Min-Cash-Flow Simplification + Instant UPI QR Payouts',
+    problem: 'Circular IOUs (A → B → C → A) force redundant transfers, and manually typing UPI IDs and amounts causes mistakes.',
+    solution: 'Computes net balances and uses a greedy min-cash-flow algorithm to collapse group debts into minimal transfers, paired with scannable UPI QR codes and deep links (upi://pay).'
   },
   {
-    tag: 'PROPORTIONAL MATH',
-    title: 'Itemized Splits with Proportional GST & Delivery',
-    problem: 'Equal splits overcharge people on shared food orders, while manual tax math is error-prone.',
-    solution: 'Assigns individual dishes to specific people while distributing GST, packaging, and delivery fees in exact proportion to each member’s item subtotal.'
+    tag: 'INTEGER-PAISE PRECISION',
+    title: 'Zero-Drift Arithmetic & Proportional GST Splits',
+    problem: 'Floating-point math creates ₹0.01 rounding drift, while equal splits overcharge people on shared food orders.',
+    solution: 'Converts all currency to integer paise during calculation, allocates GST and delivery fees in exact proportion to item subtotals, and verifies invariants via an automated test suite.'
   },
   {
-    tag: 'TESSERACT.JS OCR',
-    title: 'Receipt Photo Scanning & Human Review',
-    problem: 'Manually typing 15 line items from a long restaurant or grocery bill is slow and tedious.',
-    solution: 'Extracts merchant, date, line items, quantities, GST, and grand total from uploaded receipt photos into editable fields for quick verification.'
+    tag: 'REAL-TIME SSE & RELIABILITY',
+    title: 'Live Multi-Tab Sync, Idempotency Keys & Rate Limiting',
+    problem: 'Stale browser tabs, accidental double-clicks, and OCR request spikes cause duplicate bills or server slowdowns.',
+    solution: 'Streams live group events over Server-Sent Events (SSE), prevents duplicate mutations with Idempotency-Key headers, and protects OCR/auth routes with sliding-window rate limits.'
   },
   {
-    tag: 'MULTI-TENANT RBAC & AUDIT',
-    title: '3-Tier Permissions & Immutable PostgreSQL Ledger',
-    problem: 'Unrestricted group edits cause accidental deletions and silent amount tampering.',
-    solution: 'Enforces Admin, Member, and Viewer roles at both API and UI layers, backed by a database trigger that makes every audit log entry strictly append-only.'
+    tag: 'OCR, ANALYTICS & AUDIT LEDGER',
+    title: 'Receipt Scanning, IQR Outlier Alerts & Immutable Logs',
+    problem: 'Manual bill entry is slow, anomalous expenses go unnoticed, and mutable histories allow silent tampering.',
+    solution: 'Combines Tesseract.js OCR with IQR statistical outlier detection, one-click CSV statement exports, 3-tier RBAC, and PostgreSQL trigger-enforced append-only audit logs.'
   }
 ];
 
 const COMPARISON_ROWS = [
-  ['Debt Settlement', 'Pairwise IOUs requiring multiple redundant transfers', 'Greedy min-cash-flow simplification across the entire group'],
-  ['Tax & Delivery Splits', 'Manual math or unfair equal splits on itemized bills', 'Automatic proportional GST & delivery allocation per dish'],
-  ['Receipt Entry', 'Manual typing or locked behind consumer paywalls', 'Built-in Tesseract.js OCR with editable review fields'],
-  ['Access Control', 'Flat permissions where anyone can alter/delete records', 'Isolated Workspaces + Admin / Member / Viewer RBAC'],
-  ['History & Accountability', 'Mutable feeds where edits erase prior amounts', 'PostgreSQL trigger-enforced immutable audit trail']
+  [
+    'Debt Settlement & Payouts',
+    'Pairwise IOUs requiring manual app switching and typing',
+    'Greedy min-cash-flow simplification + one-scan UPI QR & deep links'
+  ],
+  [
+    'Financial Precision',
+    'Floating-point rounding drift and unfair equal splits on itemized bills',
+    'Integer-paise arithmetic + proportional GST/delivery allocation'
+  ],
+  [
+    'Real-Time & Reliability',
+    'Manual page refreshes and duplicate entries on flaky connections',
+    'Live Server-Sent Events (SSE) sync + Idempotency-Key deduplication'
+  ],
+  [
+    'Receipt OCR & Auditing',
+    'Manual item entry and no anomaly alerts or statement exports',
+    'Tesseract.js OCR + IQR spending outlier detection + CSV ledger export'
+  ],
+  [
+    'Security & Accountability',
+    'Flat permissions where anyone can alter or erase past records',
+    'Isolated Workspaces + Admin/Member/Viewer RBAC + immutable PostgreSQL audit trail'
+  ]
 ];
 
 const money = value =>
@@ -206,7 +226,9 @@ export default function App() {
   // Live Multi-User Updates via Server-Sent Events (SSE)
   useEffect(() => {
     if (!token || !group?.id) return undefined;
-    const source = new EventSource(`${API}/groups/${group.id}/stream?token=${encodeURIComponent(token)}`);
+    const source = new EventSource(
+      `${API}/groups/${group.id}/stream?token=${encodeURIComponent(token)}`
+    );
     source.onmessage = event => {
       try {
         const data = JSON.parse(event.data);
@@ -706,6 +728,23 @@ export default function App() {
     }
   };
 
+  const deleteExpense = async expense => {
+    if (
+      !window.confirm(
+        `Delete "${expense.title}" (${money(expense.amount)})? This action will be recorded in the audit log.`
+      )
+    ) {
+      return;
+    }
+    try {
+      await request(`/expenses/${expense.id}`, { method: 'DELETE' });
+      await loadGroup(group);
+      flash('Expense deleted & logged in audit trail.');
+    } catch (error) {
+      flash(error.message);
+    }
+  };
+
   const createSettlement = async event => {
     event.preventDefault();
     if (!group) return;
@@ -808,7 +847,8 @@ export default function App() {
     return null;
   }, [expenseForm]);
 
-  const myRole = members.find(member => member.id === user?.id)?.role || 'member';
+  const myRole =
+    members.find(member => member.id === user?.id)?.role || group?.my_role || 'admin';
   const canManage = myRole === 'admin';
   const canEdit = myRole !== 'viewer';
 
@@ -1048,7 +1088,7 @@ export default function App() {
           ['Expenses', Receipt],
           ['Settlements', ArrowLeftRight],
           ['Activity', Activity],
-          ['Why SettleWise', Sparkles]
+          ['How It Works', Sparkles]
         ].map(([label, Icon]) => (
           <button
             key={label}
@@ -1115,8 +1155,8 @@ export default function App() {
             <div className="page-heading">
               <div>
                 <div className="eyebrow">
-                  {page === 'Why SettleWise'
-                    ? 'PROBLEM STATEMENT & ARCHITECTURE'
+                  {page === 'How It Works'
+                    ? 'INTERACTIVE WORKFLOW & ARCHITECTURE'
                     : group
                     ? `${group.emoji || '✦'}  ${group.name} · ${myRole.toUpperCase()}`
                     : 'WELCOME TO SETTLEWISE'}
@@ -1124,19 +1164,19 @@ export default function App() {
                 <h1>
                   {page === 'Overview'
                     ? 'Your overview'
-                    : page === 'Why SettleWise'
-                    ? 'Why SettleWise?'
+                    : page === 'How It Works'
+                    ? 'How SettleWise works'
                     : page}
                 </h1>
                 <p className="muted">
                   {page === 'Overview'
                     ? 'A real-time ledger of group spending, OCR receipts, and simplified payouts.'
-                    : page === 'Why SettleWise'
-                    ? 'The real-world group expense bottlenecks SettleWise solves compared to standard split trackers.'
+                    : page === 'How It Works'
+                    ? 'Interactive walkthrough of OCR receipt parsing, integer-paise splitting, and UPI QR payouts.'
                     : 'Manage shared spending with role-based clarity.'}
                 </p>
               </div>
-              {page !== 'Why SettleWise' && (
+              {page !== 'How It Works' && (
                 <div className="heading-actions">
                   {groups.length > 0 && (
                     <select
@@ -1165,96 +1205,66 @@ export default function App() {
               )}
             </div>
 
-            {page === 'Why SettleWise' ? (
-              <div className="why-page-stack">
-                <div className="why-grid">
-                  {WHY_PILLARS.map((item, idx) => (
-                    <section className="panel why-card" key={item.title}>
-                      <div className="why-card-top">
-                        <span className="why-tag">{item.tag}</span>
-                        <span className="why-num">0{idx + 1}</span>
-                      </div>
-                      <h2>{item.title}</h2>
-                      <div className="why-block problem">
-                        <b>The Problem</b>
-                        <p>{item.problem}</p>
-                      </div>
-                      <div className="why-block solution">
-                        <b>How SettleWise Solves It</b>
-                        <p>{item.solution}</p>
-                      </div>
-                    </section>
-                  ))}
-                </div>
-
-                <section className="panel">
-                  <div className="panel-heading">
-                    <div>
-                      <h2>How SettleWise Differs from Standard Split Managers</h2>
-                      <p>Key architectural, algorithmic, and security upgrades over basic bill trackers</p>
+            {page === 'How It Works' ? (
+              <HowItWorksShowcase
+                onStartGroup={() => setModal('group')}
+                onLoadSample={createSampleDemo}
+                busy={busy}
+              />
+            ) : !groups.length ? (
+              page === 'Overview' ? (
+                <section className="onboarding-card">
+                  <div className="onboarding-top">
+                    <div className="empty-icon">
+                      <Sparkles size={24} />
+                    </div>
+                    <div className="eyebrow">QUICK START · 3 SIMPLE STEPS</div>
+                    <h2>Welcome to SettleWise! Start your first ledger</h2>
+                    <p className="muted">
+                      You don’t have any groups in this workspace yet. Create your own group or load a ready-made sample trip to test the charts, OCR, and settlements right away.
+                    </p>
+                    <div className="inline-actions" style={{ justifyContent: 'center', marginTop: 18 }}>
+                      <button className="primary-btn" disabled={busy} onClick={() => setModal('group')}>
+                        <Plus size={16} /> Create your first group
+                      </button>
+                      <button className="subtle-button" disabled={busy} onClick={createSampleDemo}>
+                        <BarChart3 size={15} /> {busy ? 'Loading sample…' : 'Load sample trip'}
+                      </button>
                     </div>
                   </div>
-                  <div className="compare-table-wrap">
-                    <table className="compare-table">
-                      <thead>
-                        <tr>
-                          <th>Capability</th>
-                          <th>Standard Split Trackers</th>
-                          <th>SettleWise</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {COMPARISON_ROWS.map(([cap, std, sw]) => (
-                          <tr key={cap}>
-                            <td><b>{cap}</b></td>
-                            <td className="muted">{std}</td>
-                            <td className="highlight-cell">{sw}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+
+                  <div className="onboarding-steps">
+                    <div className="step-box">
+                      <span className="step-num">1</span>
+                      <b>Create a Group</b>
+                      <small>Set up a trip, flat, or event circle where you are automatically the Admin.</small>
+                    </div>
+                    <div className="step-box">
+                      <span className="step-num">2</span>
+                      <b>Invite Members</b>
+                      <small>Add friends by email under Groups and assign Admin, Member, or Viewer roles.</small>
+                    </div>
+                    <div className="step-box">
+                      <span className="step-num">3</span>
+                      <b>Scan & Simplify</b>
+                      <small>Add bills or scan receipts—SettleWise graphs spending and minimizes payouts.</small>
+                    </div>
                   </div>
                 </section>
-              </div>
-            ) : !groups.length ? (
-              <section className="onboarding-card">
-                <div className="onboarding-top">
+              ) : (
+                <section className="panel" style={{ textAlign: 'center', padding: '42px 24px' }}>
                   <div className="empty-icon">
-                    <Sparkles size={24} />
+                    <Users size={22} />
                   </div>
-                  <div className="eyebrow">QUICK START · 3 SIMPLE STEPS</div>
-                  <h2>Welcome to SettleWise! Start your first ledger</h2>
-                  <p className="muted">
-                    You don’t have any groups in this workspace yet. Create your own group or load a ready-made sample trip to test the charts, OCR, and settlements right away.
+                  <h2 style={{ margin: '0 0 6px' }}>No group selected in {workspace?.name}</h2>
+                  <p className="muted" style={{ margin: '0 0 18px' }}>
+                    Create a group to manage {page.toLowerCase()} in this workspace.
                   </p>
-                  <div className="inline-actions" style={{ justifyContent: 'center', marginTop: 18 }}>
-                    <button className="primary-btn" disabled={busy} onClick={() => setModal('group')}>
-                      <Plus size={16} /> Create your first group
-                    </button>
-                    <button className="subtle-button" disabled={busy} onClick={createSampleDemo}>
-                      <BarChart3 size={15} /> {busy ? 'Loading sample…' : 'Load sample trip'}
-                    </button>
-                  </div>
-                </div>
-
-                <div className="onboarding-steps">
-                  <div className="step-box">
-                    <span className="step-num">1</span>
-                    <b>Create a Group</b>
-                    <small>Set up a trip, flat, or event circle where you are automatically the Admin.</small>
-                  </div>
-                  <div className="step-box">
-                    <span className="step-num">2</span>
-                    <b>Invite Members</b>
-                    <small>Add friends by email under Groups and assign Admin, Member, or Viewer roles.</small>
-                  </div>
-                  <div className="step-box">
-                    <span className="step-num">3</span>
-                    <b>Scan & Simplify</b>
-                    <small>Add bills or scan receipts—SettleWise graphs spending and minimizes payouts.</small>
-                  </div>
-                </div>
-              </section>
+                  <button className="primary-btn" onClick={() => setModal('group')}>
+                    <Plus size={16} /> Create a group
+                  </button>
+                </section>
+              )
             ) : (
               <>
                 {page === 'Overview' && (
@@ -1478,6 +1488,9 @@ export default function App() {
                       members={members}
                       detailed
                       onEdit={canEdit ? beginEdit : null}
+                      onDelete={canEdit ? deleteExpense : null}
+                      canManage={canManage}
+                      currentUserId={user?.id}
                     />
                   </section>
                 )}
@@ -1650,7 +1663,7 @@ export default function App() {
                     <div className="panel-heading">
                       <div>
                         <h2>Immutable activity audit log</h2>
-                        <p>Append-only ledger of edits, role updates, and settlements in {group?.name}</p>
+                        <p>Append-only ledger of edits, deletions, role updates, and settlements in {group?.name}</p>
                       </div>
                     </div>
                     {activity.length ? (
@@ -2207,6 +2220,180 @@ export default function App() {
   );
 }
 
+function HowItWorksShowcase({ onStartGroup, onLoadSample, busy }) {
+  const [activeStep, setActiveStep] = useState(0);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setActiveStep(prev => (prev + 1) % 3);
+    }, 3200);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const steps = [
+    {
+      badge: 'STEP 01 · OCR + PROPORTIONAL TAX',
+      title: 'Snap a receipt — dishes, GST & delivery split automatically',
+      desc: 'Tesseract.js extracts line items and taxes. Assign dishes to members and SettleWise distributes GST & delivery in exact proportion to each person’s item subtotal.'
+    },
+    {
+      badge: 'STEP 02 · INTEGER-PAISE LEDGER',
+      title: 'Zero rounding drift across Equal, Exact, % & Itemized modes',
+      desc: 'All rupee amounts convert to integer paise during calculation so every split balances to ₹0.00, while an immutable PostgreSQL trigger logs every edit and deletion.'
+    },
+    {
+      badge: 'STEP 03 · GRAPH SIMPLIFICATION + UPI QR',
+      title: 'Collapse circular debts into minimal UPI payouts',
+      desc: 'A greedy min-cash-flow algorithm eliminates redundant A → B → C transfers and generates scannable UPI QR codes with pre-filled amounts.'
+    }
+  ];
+
+  return (
+    <div className="why-page-stack">
+      <section className="panel hiw-hero-panel">
+        <div className="hiw-steps-nav">
+          {steps.map((s, idx) => (
+            <button
+              key={s.badge}
+              type="button"
+              className={`hiw-step-tab ${activeStep === idx ? 'active' : ''}`}
+              onClick={() => setActiveStep(idx)}
+            >
+              <span className="hiw-step-dot">{idx + 1}</span>
+              <div>
+                <small>{s.badge}</small>
+                <b>{s.title}</b>
+              </div>
+            </button>
+          ))}
+        </div>
+
+        <div className="hiw-stage">
+          {activeStep === 0 && (
+            <div className="hiw-anim-card fade-in-stage">
+              <div className="scan-beam" />
+              <div className="demo-card-row">
+                <span className="demo-badge">LIVE OCR EXTRACTION</span>
+                <small>Harbor Kitchen · ₹1,680.00</small>
+              </div>
+              <div className="hiw-split-rows">
+                <div className="hiw-pill-row">
+                  <span>Grilled Platter (₹950) + 59.4% GST</span>
+                  <b>Member A → ₹997.50</b>
+                </div>
+                <div className="hiw-pill-row">
+                  <span>Woodfire Pizza (₹650) + 40.6% GST</span>
+                  <b>Member B → ₹682.50</b>
+                </div>
+              </div>
+              <p className="muted" style={{ marginTop: 12, fontSize: 13 }}>{steps[0].desc}</p>
+            </div>
+          )}
+
+          {activeStep === 1 && (
+            <div className="hiw-anim-card fade-in-stage">
+              <div className="demo-card-row">
+                <span className="demo-badge">INTEGER-PAISE INVARIANT</span>
+                <small>Σ Net Balances = ₹0.00</small>
+              </div>
+              <div className="hiw-split-rows">
+                <div className="hiw-pill-row">
+                  <span>₹100.00 ÷ 3 Members</span>
+                  <b>3334p + 3333p + 3333p = ₹100.00 ✓</b>
+                </div>
+                <div className="hiw-pill-row">
+                  <span>PostgreSQL Audit Trigger</span>
+                  <b>Append-Only · Tamper-Proof ✓</b>
+                </div>
+              </div>
+              <p className="muted" style={{ marginTop: 12, fontSize: 13 }}>{steps[1].desc}</p>
+            </div>
+          )}
+
+          {activeStep === 2 && (
+            <div className="hiw-anim-card fade-in-stage">
+              <div className="demo-card-row">
+                <span className="demo-badge">MIN-CASH-FLOW + UPI RAILS</span>
+                <small>3 Circular Debts → 1 Direct Transfer</small>
+              </div>
+              <div className="demo-transfer" style={{ marginTop: 8 }}>
+                <div className="demo-avatar">B</div>
+                <div className="demo-transfer-copy">
+                  <b>Member B → Member A</b>
+                  <small>upi://pay?pa=membera@okaxis&am=800.00</small>
+                </div>
+                <strong>₹800.00</strong>
+                <span className="demo-settled-badge">
+                  <QrCode size={12} /> Scan & Pay
+                </span>
+              </div>
+              <p className="muted" style={{ marginTop: 12, fontSize: 13 }}>{steps[2].desc}</p>
+            </div>
+          )}
+        </div>
+
+        <div className="inline-actions" style={{ marginTop: 18 }}>
+          <button className="primary-btn" disabled={busy} onClick={onStartGroup}>
+            <Plus size={16} /> Create a group
+          </button>
+          <button className="subtle-button" disabled={busy} onClick={onLoadSample}>
+            <BarChart3 size={15} /> {busy ? 'Loading sample…' : 'Try with sample trip'}
+          </button>
+        </div>
+      </section>
+
+      <div className="why-grid">
+        {WHY_PILLARS.map((item, idx) => (
+          <section className="panel why-card" key={item.title}>
+            <div className="why-card-top">
+              <span className="why-tag">{item.tag}</span>
+              <span className="why-num">0{idx + 1}</span>
+            </div>
+            <h2>{item.title}</h2>
+            <div className="why-block problem">
+              <b>The Problem</b>
+              <p>{item.problem}</p>
+            </div>
+            <div className="why-block solution">
+              <b>How SettleWise Solves It</b>
+              <p>{item.solution}</p>
+            </div>
+          </section>
+        ))}
+      </div>
+
+      <section className="panel">
+        <div className="panel-heading">
+          <div>
+            <h2>How SettleWise Differs from Standard Split Managers</h2>
+            <p>Key architectural, algorithmic, and security upgrades over basic bill trackers</p>
+          </div>
+        </div>
+        <div className="compare-table-wrap">
+          <table className="compare-table">
+            <thead>
+              <tr>
+                <th>Capability</th>
+                <th>Standard Split Trackers</th>
+                <th>SettleWise</th>
+              </tr>
+            </thead>
+            <tbody>
+              {COMPARISON_ROWS.map(([cap, std, sw]) => (
+                <tr key={cap}>
+                  <td><b>{cap}</b></td>
+                  <td className="muted">{std}</td>
+                  <td className="highlight-cell">{sw}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  );
+}
+
 function CategoryDonutChart({ stats, total, selected, hovered, onHover, onSelect }) {
   const radius = 56;
   const circumference = 2 * Math.PI * radius;
@@ -2415,35 +2602,56 @@ function EmptyMessage({ text }) {
   return <div className="empty-message">{text}</div>;
 }
 
-function ExpenseList({ expenses, members, detailed = false, onEdit }) {
+function ExpenseList({
+  expenses,
+  members,
+  detailed = false,
+  onEdit,
+  onDelete,
+  canManage = false,
+  currentUserId = ''
+}) {
   if (!expenses.length) {
     return <EmptyMessage text="No expenses yet. Add the first one or scan a receipt." />;
   }
   return (
     <div className="expense-list">
-      {expenses.map(expense => (
-        <div className="expense-row" key={expense.id}>
-          <div className="expense-icon">
-            <Receipt size={16} />
+      {expenses.map(expense => {
+        const canDeleteThis = onDelete && (canManage || expense.paid_by === currentUserId);
+        return (
+          <div className="expense-row" key={expense.id}>
+            <div className="expense-icon">
+              <Receipt size={16} />
+            </div>
+            <div className="expense-copy">
+              <b>{expense.title}</b>
+              <small>
+                {expense.merchant || expense.category || 'Expense'} · Paid by{' '}
+                {expense.paid_by_name ||
+                  members.find(m => m.id === expense.paid_by)?.name ||
+                  'Member'}
+              </small>
+            </div>
+            {detailed && <span className="expense-category">{expense.split_method || 'equal'}</span>}
+            <strong>{money(expense.amount)}</strong>
+            {onEdit && (
+              <button className="subtle-button edit-expense" onClick={() => onEdit(expense)}>
+                Edit
+              </button>
+            )}
+            {canDeleteThis && (
+              <button
+                type="button"
+                className="danger-button"
+                title="Delete mistaken expense"
+                onClick={() => onDelete(expense)}
+              >
+                <Trash2 size={14} />
+              </button>
+            )}
           </div>
-          <div className="expense-copy">
-            <b>{expense.title}</b>
-            <small>
-              {expense.merchant || expense.category || 'Expense'} · Paid by{' '}
-              {expense.paid_by_name ||
-                members.find(m => m.id === expense.paid_by)?.name ||
-                'Member'}
-            </small>
-          </div>
-          {detailed && <span className="expense-category">{expense.split_method || 'equal'}</span>}
-          <strong>{money(expense.amount)}</strong>
-          {onEdit && (
-            <button className="subtle-button edit-expense" onClick={() => onEdit(expense)}>
-              Edit
-            </button>
-          )}
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 }

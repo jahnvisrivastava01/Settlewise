@@ -260,4 +260,64 @@ export function registerRealtimeAndRails(app, pool, auth) {
       res.status(500).json({ error: err.message || 'Outlier check failed.' });
     }
   });
+
+  // Delete Mistaken Expense (Group Admin or Original Payer) + Immutable Audit Log
+  app.delete('/api/expenses/:expenseId', auth, async (req, res) => {
+    const client = await pool.connect();
+    try {
+      const { expenseId } = req.params;
+      await client.query('BEGIN');
+
+      const expRes = await client.query(
+        `SELECT e.id, e.group_id, e.workspace_id, e.title, e.amount, e.paid_by
+         FROM expenses e
+         WHERE e.id = $1`,
+        [expenseId]
+      );
+      if (!expRes.rowCount) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ error: 'Expense not found.' });
+      }
+      const exp = expRes.rows[0];
+
+      const roleRes = await client.query(
+        'SELECT role FROM group_memberships WHERE group_id = $1 AND user_id = $2',
+        [exp.group_id, req.user.id]
+      );
+      const role = roleRes.rows[0]?.role;
+      if (!role || role === 'viewer' || (role !== 'admin' && exp.paid_by !== req.user.id)) {
+        await client.query('ROLLBACK');
+        return res.status(403).json({
+          error: 'Only a group Admin or the member who paid can delete this expense.'
+        });
+      }
+
+      await client.query('DELETE FROM expense_splits WHERE expense_id = $1', [expenseId]).catch(() => {});
+      await client.query('DELETE FROM expenses WHERE id = $1', [expenseId]);
+
+      const actorRes = await client.query('SELECT name FROM users WHERE id = $1', [req.user.id]);
+      const actorName = actorRes.rows[0]?.name || 'Member';
+
+      await client.query(
+        `INSERT INTO audit_logs(workspace_id, group_id, actor_id, action, message, metadata)
+         VALUES ($1, $2, $3, 'expense_deleted', $4, $5)`,
+        [
+          exp.workspace_id,
+          exp.group_id,
+          req.user.id,
+          `${actorName} deleted expense "${exp.title}" (₹${Number(exp.amount).toFixed(2)})`,
+          { expenseId: exp.id, title: exp.title, amount: exp.amount }
+        ]
+      );
+
+      await client.query('COMMIT');
+      broadcastGroupEvent(exp.group_id, 'expense_deleted', { expenseId });
+      res.json({ ok: true });
+    } catch (err) {
+      await client.query('ROLLBACK');
+      res.status(500).json({ error: err.message || 'Could not delete expense.' });
+    } finally {
+      client.release();
+    }
+  });
 }
