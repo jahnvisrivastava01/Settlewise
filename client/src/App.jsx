@@ -4,7 +4,7 @@ import {
   Activity, ArrowLeftRight, ArrowUpRight, Check, ChevronDown,
   LayoutDashboard, LogOut, Moon, Plus, Receipt,
   Sun, Users, Wallet, X, RefreshCw, Trash2, UserPlus, ScanLine,
-  Scale, Sparkles, FolderPlus, BarChart3, QrCode, Download, AlertTriangle
+  Scale, Sparkles, FolderPlus, QrCode, Download, AlertTriangle
 } from 'lucide-react';
 
 import {
@@ -14,6 +14,8 @@ import {
   resetPassword,
   logoutFirebase
 } from './firebase';
+
+import HowItWorksSection from './HowItWorksSection.jsx';
 
 const API = import.meta.env.VITE_API_URL || 'http://localhost:4000/api';
 const GROUP_EMOJIS = ['✦', '🏠', '✈️', '🎉', '🍕', '🏔️', '🎓', '💼'];
@@ -383,75 +385,6 @@ export default function App() {
       flash('CSV statement downloaded.');
     } catch (error) {
       flash(error.message);
-    }
-  };
-
-  const createSampleDemo = async () => {
-    if (!workspace?.id || !user?.id) return;
-    setBusy(true);
-    try {
-      const created = await request('/groups', {
-        method: 'POST',
-        body: JSON.stringify({
-          name: 'Weekend Getaway (Sample)',
-          emoji: '✈️',
-          workspaceId: workspace.id
-        })
-      });
-
-      const sampleExpenses = [
-        {
-          title: 'Boutique Villa Stay',
-          merchant: 'Coastal Stays',
-          date: new Date().toISOString().slice(0, 10),
-          total: 4800,
-          category: 'Stay',
-          method: 'equal',
-          paidBy: user.id,
-          participants: [user.id]
-        },
-        {
-          title: 'Seafood Dinner + GST',
-          merchant: 'Harbor Kitchen',
-          date: new Date().toISOString().slice(0, 10),
-          total: 1680,
-          category: 'Food',
-          method: 'itemized',
-          paidBy: user.id,
-          tax: 80,
-          delivery: 0,
-          participants: [user.id],
-          items: [
-            { name: 'Grilled Platter', quantity: 1, unitPrice: 950, assignedTo: [user.id] },
-            { name: 'Woodfire Pizza', quantity: 1, unitPrice: 650, assignedTo: [user.id] }
-          ]
-        },
-        {
-          title: 'Airport Cab & Fuel',
-          merchant: 'City Cabs',
-          date: new Date().toISOString().slice(0, 10),
-          total: 920,
-          category: 'Transport',
-          method: 'equal',
-          paidBy: user.id,
-          participants: [user.id]
-        }
-      ];
-
-      for (const exp of sampleExpenses) {
-        await request(`/groups/${created.id}/expenses`, {
-          method: 'POST',
-          body: JSON.stringify(exp)
-        });
-      }
-
-      setGroups(prev => [created, ...prev]);
-      await loadGroup(created);
-      flash('Sample group loaded — add friends under Groups to split!');
-    } catch (error) {
-      flash(error.message);
-    } finally {
-      setBusy(false);
     }
   };
 
@@ -1088,7 +1021,7 @@ export default function App() {
           ['Expenses', Receipt],
           ['Settlements', ArrowLeftRight],
           ['Activity', Activity],
-          ['How It Works', Sparkles]
+          ['What is SettleWise', Sparkles]
         ].map(([label, Icon]) => (
           <button
             key={label}
@@ -1155,8 +1088,8 @@ export default function App() {
             <div className="page-heading">
               <div>
                 <div className="eyebrow">
-                  {page === 'How It Works'
-                    ? 'INTERACTIVE WORKFLOW & ARCHITECTURE'
+                  {page === 'What is SettleWise'
+                    ? 'PRODUCT OVERVIEW & ENGINEERING ARCHITECTURE'
                     : group
                     ? `${group.emoji || '✦'}  ${group.name} · ${myRole.toUpperCase()}`
                     : 'WELCOME TO SETTLEWISE'}
@@ -1164,19 +1097,19 @@ export default function App() {
                 <h1>
                   {page === 'Overview'
                     ? 'Your overview'
-                    : page === 'How It Works'
-                    ? 'How SettleWise works'
+                    : page === 'What is SettleWise'
+                    ? 'What is SettleWise?'
                     : page}
                 </h1>
                 <p className="muted">
                   {page === 'Overview'
                     ? 'A real-time ledger of group spending, OCR receipts, and simplified payouts.'
-                    : page === 'How It Works'
-                    ? 'Interactive walkthrough of OCR receipt parsing, integer-paise splitting, and UPI QR payouts.'
+                    : page === 'What is SettleWise'
+                    ? 'Why SettleWise was built, the problems it solves, and how its algorithms compare to standard split apps.'
                     : 'Manage shared spending with role-based clarity.'}
                 </p>
               </div>
-              {page !== 'How It Works' && (
+              {page !== 'What is SettleWise' && (
                 <div className="heading-actions">
                   {groups.length > 0 && (
                     <select
@@ -1205,52 +1138,11 @@ export default function App() {
               )}
             </div>
 
-            {page === 'How It Works' ? (
-              <HowItWorksShowcase
-                onStartGroup={() => setModal('group')}
-                onLoadSample={createSampleDemo}
-                busy={busy}
-              />
+            {page === 'What is SettleWise' ? (
+              <WhatIsSettleWiseView onStartGroup={() => setModal('group')} />
             ) : !groups.length ? (
               page === 'Overview' ? (
-                <section className="onboarding-card">
-                  <div className="onboarding-top">
-                    <div className="empty-icon">
-                      <Sparkles size={24} />
-                    </div>
-                    <div className="eyebrow">QUICK START · 3 SIMPLE STEPS</div>
-                    <h2>Welcome to SettleWise! Start your first ledger</h2>
-                    <p className="muted">
-                      You don’t have any groups in this workspace yet. Create your own group or load a ready-made sample trip to test the charts, OCR, and settlements right away.
-                    </p>
-                    <div className="inline-actions" style={{ justifyContent: 'center', marginTop: 18 }}>
-                      <button className="primary-btn" disabled={busy} onClick={() => setModal('group')}>
-                        <Plus size={16} /> Create your first group
-                      </button>
-                      <button className="subtle-button" disabled={busy} onClick={createSampleDemo}>
-                        <BarChart3 size={15} /> {busy ? 'Loading sample…' : 'Load sample trip'}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="onboarding-steps">
-                    <div className="step-box">
-                      <span className="step-num">1</span>
-                      <b>Create a Group</b>
-                      <small>Set up a trip, flat, or event circle where you are automatically the Admin.</small>
-                    </div>
-                    <div className="step-box">
-                      <span className="step-num">2</span>
-                      <b>Invite Members</b>
-                      <small>Add friends by email under Groups and assign Admin, Member, or Viewer roles.</small>
-                    </div>
-                    <div className="step-box">
-                      <span className="step-num">3</span>
-                      <b>Scan & Simplify</b>
-                      <small>Add bills or scan receipts—SettleWise graphs spending and minimizes payouts.</small>
-                    </div>
-                  </div>
-                </section>
+                <HowItWorksSection onCreateGroup={() => setModal('group')} />
               ) : (
                 <section className="panel" style={{ textAlign: 'center', padding: '42px 24px' }}>
                   <div className="empty-icon">
@@ -2220,126 +2112,20 @@ export default function App() {
   );
 }
 
-function HowItWorksShowcase({ onStartGroup, onLoadSample, busy }) {
-  const [activeStep, setActiveStep] = useState(0);
-
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      setActiveStep(prev => (prev + 1) % 3);
-    }, 3200);
-    return () => window.clearInterval(timer);
-  }, []);
-
-  const steps = [
-    {
-      badge: 'STEP 01 · OCR + PROPORTIONAL TAX',
-      title: 'Snap a receipt — dishes, GST & delivery split automatically',
-      desc: 'Tesseract.js extracts line items and taxes. Assign dishes to members and SettleWise distributes GST & delivery in exact proportion to each person’s item subtotal.'
-    },
-    {
-      badge: 'STEP 02 · INTEGER-PAISE LEDGER',
-      title: 'Zero rounding drift across Equal, Exact, % & Itemized modes',
-      desc: 'All rupee amounts convert to integer paise during calculation so every split balances to ₹0.00, while an immutable PostgreSQL trigger logs every edit and deletion.'
-    },
-    {
-      badge: 'STEP 03 · GRAPH SIMPLIFICATION + UPI QR',
-      title: 'Collapse circular debts into minimal UPI payouts',
-      desc: 'A greedy min-cash-flow algorithm eliminates redundant A → B → C transfers and generates scannable UPI QR codes with pre-filled amounts.'
-    }
-  ];
-
+function WhatIsSettleWiseView({ onStartGroup }) {
   return (
     <div className="why-page-stack">
-      <section className="panel hiw-hero-panel">
-        <div className="hiw-steps-nav">
-          {steps.map((s, idx) => (
-            <button
-              key={s.badge}
-              type="button"
-              className={`hiw-step-tab ${activeStep === idx ? 'active' : ''}`}
-              onClick={() => setActiveStep(idx)}
-            >
-              <span className="hiw-step-dot">{idx + 1}</span>
-              <div>
-                <small>{s.badge}</small>
-                <b>{s.title}</b>
-              </div>
-            </button>
-          ))}
+      <section className="panel why-banner">
+        <div>
+          <span className="eyebrow">MULTI-TENANT FINANCIAL ENGINE</span>
+          <h2>Built for fair, tamper-proof group expenses & instant UPI settlements</h2>
+          <p className="muted">
+            SettleWise combines integer-paise financial math, Tesseract.js receipt OCR, real-time SSE sync, and min-cash-flow graph simplification in one workspace.
+          </p>
         </div>
-
-        <div className="hiw-stage">
-          {activeStep === 0 && (
-            <div className="hiw-anim-card fade-in-stage">
-              <div className="scan-beam" />
-              <div className="demo-card-row">
-                <span className="demo-badge">LIVE OCR EXTRACTION</span>
-                <small>Harbor Kitchen · ₹1,680.00</small>
-              </div>
-              <div className="hiw-split-rows">
-                <div className="hiw-pill-row">
-                  <span>Grilled Platter (₹950) + 59.4% GST</span>
-                  <b>Member A → ₹997.50</b>
-                </div>
-                <div className="hiw-pill-row">
-                  <span>Woodfire Pizza (₹650) + 40.6% GST</span>
-                  <b>Member B → ₹682.50</b>
-                </div>
-              </div>
-              <p className="muted" style={{ marginTop: 12, fontSize: 13 }}>{steps[0].desc}</p>
-            </div>
-          )}
-
-          {activeStep === 1 && (
-            <div className="hiw-anim-card fade-in-stage">
-              <div className="demo-card-row">
-                <span className="demo-badge">INTEGER-PAISE INVARIANT</span>
-                <small>Σ Net Balances = ₹0.00</small>
-              </div>
-              <div className="hiw-split-rows">
-                <div className="hiw-pill-row">
-                  <span>₹100.00 ÷ 3 Members</span>
-                  <b>3334p + 3333p + 3333p = ₹100.00 ✓</b>
-                </div>
-                <div className="hiw-pill-row">
-                  <span>PostgreSQL Audit Trigger</span>
-                  <b>Append-Only · Tamper-Proof ✓</b>
-                </div>
-              </div>
-              <p className="muted" style={{ marginTop: 12, fontSize: 13 }}>{steps[1].desc}</p>
-            </div>
-          )}
-
-          {activeStep === 2 && (
-            <div className="hiw-anim-card fade-in-stage">
-              <div className="demo-card-row">
-                <span className="demo-badge">MIN-CASH-FLOW + UPI RAILS</span>
-                <small>3 Circular Debts → 1 Direct Transfer</small>
-              </div>
-              <div className="demo-transfer" style={{ marginTop: 8 }}>
-                <div className="demo-avatar">B</div>
-                <div className="demo-transfer-copy">
-                  <b>Member B → Member A</b>
-                  <small>upi://pay?pa=membera@okaxis&am=800.00</small>
-                </div>
-                <strong>₹800.00</strong>
-                <span className="demo-settled-badge">
-                  <QrCode size={12} /> Scan & Pay
-                </span>
-              </div>
-              <p className="muted" style={{ marginTop: 12, fontSize: 13 }}>{steps[2].desc}</p>
-            </div>
-          )}
-        </div>
-
-        <div className="inline-actions" style={{ marginTop: 18 }}>
-          <button className="primary-btn" disabled={busy} onClick={onStartGroup}>
-            <Plus size={16} /> Create a group
-          </button>
-          <button className="subtle-button" disabled={busy} onClick={onLoadSample}>
-            <BarChart3 size={15} /> {busy ? 'Loading sample…' : 'Try with sample trip'}
-          </button>
-        </div>
+        <button type="button" className="primary-btn" onClick={onStartGroup}>
+          <Plus size={16} /> Create a group
+        </button>
       </section>
 
       <div className="why-grid">
