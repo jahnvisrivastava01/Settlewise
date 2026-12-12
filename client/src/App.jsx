@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import QRCode from 'qrcode';
 import {
   Activity, ArrowLeftRight, ArrowUpRight, Check, ChevronDown,
   LayoutDashboard, LogOut, Moon, Plus, Receipt,
   Sun, Users, Wallet, X, RefreshCw, Trash2, UserPlus, ScanLine,
-  Scale, Sparkles, FolderPlus, BarChart3
+  Scale, Sparkles, FolderPlus, BarChart3, QrCode, Download, AlertTriangle
 } from 'lucide-react';
 
 import {
@@ -88,6 +89,10 @@ export default function App() {
   const [memberForm, setMemberForm] = useState({ email: '', role: 'member' });
   const [groupForm, setGroupForm] = useState({ name: '', emoji: '✦' });
   const [workspaceName, setWorkspaceName] = useState('');
+  const [upiIdInput, setUpiIdInput] = useState('');
+  const [upiModalData, setUpiModalData] = useState(null);
+  const [outlierWarning, setOutlierWarning] = useState(null);
+  const [idempotencyKey, setIdempotencyKey] = useState('');
   const [expenseForm, setExpenseForm] = useState({
     title: '',
     merchant: '',
@@ -136,7 +141,7 @@ export default function App() {
         const [m, e, b, s, a] = await Promise.all([
           request(`/groups/${selected.id}/members`),
           request(`/expenses?groupId=${selected.id}`),
-          request(`/groups/${selected.id}/balances`),
+          request(`/groups/${selected.id}/upi-balances`),
           request(`/groups/${selected.id}/settlement-records`),
           request(`/groups/${selected.id}/activity`)
         ]);
@@ -156,7 +161,12 @@ export default function App() {
   const loadApp = useCallback(
     async (preferredWsId = null) => {
       try {
-        const [wData, g] = await Promise.all([request('/workspaces/me'), request('/groups')]);
+        const [wData, g, upiProfile] = await Promise.all([
+          request('/workspaces/me'),
+          request('/groups'),
+          request('/users/me/upi').catch(() => ({}))
+        ]);
+        setUpiIdInput(upiProfile?.upi_id || '');
         const wsList = wData.workspaces || (wData.id ? [wData] : []);
         setWorkspaces(wsList);
         const activeWs =
@@ -192,6 +202,43 @@ export default function App() {
   useEffect(() => {
     if (token) loadApp();
   }, [token]);
+
+  // Live Multi-User Updates via Server-Sent Events (SSE)
+  useEffect(() => {
+    if (!token || !group?.id) return undefined;
+    const source = new EventSource(`${API}/groups/${group.id}/stream?token=${encodeURIComponent(token)}`);
+    source.onmessage = event => {
+      try {
+        const data = JSON.parse(event.data);
+        if (data.type && data.type !== 'connected') {
+          loadGroup(group);
+        }
+      } catch {
+        // Ignore keepalive frames
+      }
+    };
+    return () => source.close();
+  }, [token, group?.id, loadGroup]);
+
+  // Real-time IQR Spending Outlier Check when total changes in Add Expense modal
+  useEffect(() => {
+    if (modal !== 'expense' || !group?.id || Number(expenseForm.total) <= 0) {
+      setOutlierWarning(null);
+      return undefined;
+    }
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await request(`/groups/${group.id}/outlier-check`, {
+          method: 'POST',
+          body: JSON.stringify({ amount: Number(expenseForm.total) })
+        });
+        setOutlierWarning(res.isOutlier ? res : null);
+      } catch {
+        setOutlierWarning(null);
+      }
+    }, 320);
+    return () => window.clearTimeout(timer);
+  }, [modal, group?.id, expenseForm.total, request]);
 
   const signOut = async () => {
     await logoutFirebase().catch(() => {});
@@ -254,6 +301,64 @@ export default function App() {
     try {
       await resetPassword(authForm.email);
       flash('Password reset link sent — check your inbox or Spam folder.');
+    } catch (error) {
+      flash(error.message);
+    }
+  };
+
+  const saveUpiId = async event => {
+    event.preventDefault();
+    setBusy(true);
+    try {
+      const updated = await request('/users/me/upi', {
+        method: 'PATCH',
+        body: JSON.stringify({ upiId: upiIdInput })
+      });
+      setUpiIdInput(updated.upi_id || '');
+      if (group) await loadGroup(group);
+      flash(updated.upi_id ? 'UPI ID saved for P2P payout links.' : 'UPI ID cleared.');
+    } catch (error) {
+      flash(error.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openUpiModal = async transfer => {
+    const fallbackUpi =
+      transfer.toUpi ||
+      balances.find(b => b.id === transfer.toUser)?.upi_id ||
+      '';
+    const upiUri = fallbackUpi
+      ? `upi://pay?pa=${encodeURIComponent(fallbackUpi)}&pn=${encodeURIComponent(transfer.toName)}&am=${Number(transfer.amount).toFixed(2)}&cu=INR&tn=${encodeURIComponent(`SettleWise ${group?.name || ''}`)}`
+      : '';
+    const qrDataUrl = upiUri
+      ? await QRCode.toDataURL(upiUri, { width: 190, margin: 1 }).catch(() => '')
+      : '';
+    setUpiModalData({
+      ...transfer,
+      toUpi: fallbackUpi,
+      upiUri,
+      qrDataUrl
+    });
+    setModal('upi-pay');
+  };
+
+  const downloadCsv = async () => {
+    if (!group?.id) return;
+    try {
+      const res = await fetch(`${API}/groups/${group.id}/export.csv`, {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      if (!res.ok) throw new Error('Could not export CSV statement.');
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${group.name.replace(/\s+/g, '_')}_statement.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+      flash('CSV statement downloaded.');
     } catch (error) {
       flash(error.message);
     }
@@ -434,6 +539,12 @@ export default function App() {
   };
 
   const openExpense = () => {
+    setOutlierWarning(null);
+    setIdempotencyKey(
+      typeof crypto !== 'undefined' && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `exp-${Date.now()}-${Math.random().toString(36).slice(2)}`
+    );
     setExpenseForm({
       title: '',
       merchant: '',
@@ -525,7 +636,7 @@ export default function App() {
 
   const createExpense = async event => {
     event.preventDefault();
-    if (!group) return;
+    if (!group || busy) return;
     setBusy(true);
     try {
       const payload = {
@@ -548,9 +659,11 @@ export default function App() {
       };
       await request(`/groups/${group.id}/expenses`, {
         method: 'POST',
+        headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {},
         body: JSON.stringify(payload)
       });
       setModal('');
+      setOutlierWarning(null);
       await loadGroup(group);
       flash('Expense saved & balances updated.');
     } catch (error) {
@@ -711,7 +824,7 @@ export default function App() {
               <span className="visual-pill">✦ LIVE LEDGER ENGINE</span>
               <h2>Split bills, scan receipts, settle in one tap.</h2>
               <p className="muted">
-                Automated itemized GST splits, Tesseract receipt OCR, and minimum-transfer settlements.
+                Automated itemized GST splits, Tesseract receipt OCR, and minimum-transfer UPI settlements.
               </p>
             </div>
 
@@ -1038,6 +1151,11 @@ export default function App() {
                       ))}
                     </select>
                   )}
+                  {group && expenses.length > 0 && (
+                    <button className="subtle-button" onClick={downloadCsv}>
+                      <Download size={15} /> Export CSV
+                    </button>
+                  )}
                   {canEdit && group && (
                     <button className="primary-btn" onClick={openExpense}>
                       <Plus size={16} /> Add expense
@@ -1342,11 +1460,18 @@ export default function App() {
                           {group?.name || 'Selected group'} · {expenses.length} records
                         </p>
                       </div>
-                      {canEdit && (
-                        <button className="primary-btn" onClick={openExpense}>
-                          <Plus size={16} /> Add expense
-                        </button>
-                      )}
+                      <div className="inline-actions">
+                        {expenses.length > 0 && (
+                          <button className="subtle-button" onClick={downloadCsv}>
+                            <Download size={15} /> Export CSV
+                          </button>
+                        )}
+                        {canEdit && (
+                          <button className="primary-btn" onClick={openExpense}>
+                            <Plus size={16} /> Add expense
+                          </button>
+                        )}
+                      </div>
                     </div>
                     <ExpenseList
                       expenses={expenses}
@@ -1359,6 +1484,35 @@ export default function App() {
 
                 {page === 'Settlements' && (
                   <>
+                    {/* Member UPI Handle Configuration */}
+                    <section className="panel" style={{ marginBottom: 16 }}>
+                      <div className="panel-heading" style={{ marginBottom: 10 }}>
+                        <div>
+                          <h2>Your UPI ID for instant P2P payouts</h2>
+                          <p>Save your UPI handle so groupmates can scan a QR code or open GPay/PhonePe with exact amounts pre-filled</p>
+                        </div>
+                      </div>
+                      <form onSubmit={saveUpiId} className="inline-actions" style={{ flexWrap: 'wrap' }}>
+                        <input
+                          style={{
+                            flex: '1 1 240px',
+                            border: '1px solid var(--line)',
+                            background: 'var(--soft)',
+                            color: 'var(--ink)',
+                            borderRadius: 9,
+                            padding: '9px 13px',
+                            fontSize: 13
+                          }}
+                          value={upiIdInput}
+                          onChange={e => setUpiIdInput(e.target.value)}
+                          placeholder="e.g. yourname@okaxis or yourname@ybl"
+                        />
+                        <button className="primary-btn" disabled={busy}>
+                          Save UPI ID
+                        </button>
+                      </form>
+                    </section>
+
                     {balances.length > 0 && (
                       <section className="panel" style={{ marginBottom: 16 }}>
                         <div className="panel-heading">
@@ -1414,6 +1568,13 @@ export default function App() {
                                 <b>{transfer.toName}</b>
                               </div>
                               <strong>{money(transfer.amount)}</strong>
+                              <button
+                                className="subtle-button"
+                                title="Pay via UPI QR or deep link"
+                                onClick={() => openUpiModal(transfer)}
+                              >
+                                <QrCode size={14} /> UPI
+                              </button>
                               {canEdit && (
                                 <button
                                   className="subtle-button"
@@ -1545,6 +1706,8 @@ export default function App() {
                     ? 'Edit expense'
                     : modal === 'settlement'
                     ? 'Record a settlement'
+                    : modal === 'upi-pay'
+                    ? 'Pay via UPI'
                     : 'Add an expense'}
                 </h2>
               </div>
@@ -1552,6 +1715,40 @@ export default function App() {
                 <X size={18} />
               </button>
             </div>
+
+            {modal === 'upi-pay' && upiModalData && (
+              <div className="form-stack" style={{ textAlign: 'center' }}>
+                <p className="muted" style={{ margin: 0 }}>
+                  <b>{upiModalData.fromName}</b> pays <b>{upiModalData.toName}</b>{' '}
+                  <strong>{money(upiModalData.amount)}</strong>
+                </p>
+
+                {upiModalData.upiUri ? (
+                  <>
+                    {upiModalData.qrDataUrl && (
+                      <div style={{ margin: '12px auto', background: '#fff', padding: 12, borderRadius: 12, display: 'inline-block' }}>
+                        <img src={upiModalData.qrDataUrl} alt="UPI Payment QR Code" width={180} height={180} />
+                      </div>
+                    )}
+                    <small className="muted">UPI ID: <b>{upiModalData.toUpi}</b></small>
+                    <a
+                      href={upiModalData.upiUri}
+                      className="primary-btn full-width"
+                      style={{ textDecoration: 'none' }}
+                    >
+                      Open UPI App ({money(upiModalData.amount)})
+                    </a>
+                    <p className="helper-text">
+                      After completing the transfer in GPay, PhonePe, or Paytm, click <b>Record</b> on the Settlements tab to update balances.
+                    </p>
+                  </>
+                ) : (
+                  <div className="empty-message">
+                    <b>{upiModalData.toName}</b> hasn’t added their UPI ID yet. Ask them to save it in the <b>Your UPI ID</b> box at the top of the Settlements tab.
+                  </div>
+                )}
+              </div>
+            )}
 
             {modal === 'workspace' && (
               <form onSubmit={createWorkspace} className="form-stack">
@@ -1802,6 +1999,16 @@ export default function App() {
                     </select>
                   </label>
                 </div>
+
+                {outlierWarning && (
+                  <div className="split-summary-bar mismatch" style={{ gap: 8 }}>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                      <AlertTriangle size={14} />
+                      Statistical outlier: above group IQR threshold ({money(outlierWarning.threshold)})
+                    </span>
+                    <strong>Review</strong>
+                  </div>
+                )}
 
                 <div className="two-fields">
                   <label>

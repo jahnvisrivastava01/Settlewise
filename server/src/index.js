@@ -10,6 +10,15 @@ import { auth } from './middleware/auth.js';
 import { firebaseAuth } from './firebaseAdmin.js';
 import { simplifyDebts } from './utils/simplifyDebts.js';
 import { registerAdvancedRoutes } from './advancedRoutes.js';
+import {
+  registerSseStream,
+  registerRealtimeAndRails,
+  broadcastGroupEvent,
+  createRateLimiter
+} from './realtimeAndRails.js';
+
+const authLimiter = createRateLimiter({ windowMs: 60_000, max: 20 });
+const ocrLimiter = createRateLimiter({ windowMs: 60_000, max: 12 });
 
 const app = express();
 app.use(cors({ origin: process.env.CLIENT_ORIGIN || 'http://localhost:5173' }));
@@ -19,7 +28,7 @@ const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 *
 const tokenFor = u => jwt.sign({ id: u.id, email: u.email }, process.env.JWT_SECRET, { expiresIn: '7d' });
 
 // Firebase ID Token -> PostgreSQL User + Workspace Sync
-app.post('/api/auth/firebase', async (req, res) => {
+app.post('/api/auth/firebase', authLimiter, async (req, res) => {
   try {
     const { idToken, name: providedName } = req.body;
     if (!idToken) return res.status(400).json({ error: 'Firebase ID token is required.' });
@@ -58,6 +67,10 @@ app.post('/api/auth/firebase', async (req, res) => {
 });
 
 app.get('/api/health', (_, res) => res.json({ status: 'ok' }));
+
+// Register SSE stream BEFORE auth middleware so EventSource ?token= works without custom headers
+registerSseStream(app, pool);
+
 app.use('/api', auth);
 
 // Owner-only Workspace Delete / Archive (preserves audit_logs)
@@ -126,6 +139,7 @@ app.post('/api/groups', async (req, res) => {
      VALUES ($1, $2, $3, 'group_created', $4, $5)`,
     [workspaceId, r.rows[0].id, req.user.id, `${actorName} created group "${name}"`, { groupId: r.rows[0].id }]
   );
+  broadcastGroupEvent(r.rows[0].id, 'group_created');
   res.status(201).json({ ...r.rows[0], my_role: 'admin' });
 });
 
@@ -154,6 +168,7 @@ app.post('/api/expenses', async (req, res) => {
     'INSERT INTO expenses(workspace_id,group_id,title,amount,paid_by,split_among,category) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING *',
     [workspaceId, groupId, title, amount, paidBy, splitAmong, category]
   );
+  broadcastGroupEvent(groupId, 'expense_added');
   res.status(201).json(r.rows[0]);
 });
 
@@ -179,7 +194,7 @@ app.get('/api/groups/:groupId/settlements', async (req, res) => {
   res.json(simplifyDebts(u.rows.map(x => ({ userId: x.id, name: x.name, net: b.get(x.id) }))));
 });
 
-app.post('/api/receipts/ocr', upload.single('receipt'), async (req, res) => {
+app.post('/api/receipts/ocr', ocrLimiter, upload.single('receipt'), async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'Upload a receipt image.' });
   let worker;
   try {
@@ -224,4 +239,6 @@ app.post('/api/receipts/ocr', upload.single('receipt'), async (req, res) => {
 });
 
 registerAdvancedRoutes(app, pool, auth);
+registerRealtimeAndRails(app, pool, auth);
+
 app.listen(process.env.PORT || 4000, () => console.log(`SettleWise API running on ${process.env.PORT || 4000}`));
