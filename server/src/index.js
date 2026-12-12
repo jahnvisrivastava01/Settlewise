@@ -60,6 +60,36 @@ app.post('/api/auth/firebase', async (req, res) => {
 app.get('/api/health', (_, res) => res.json({ status: 'ok' }));
 app.use('/api', auth);
 
+// Owner-only Workspace Delete / Archive (preserves audit_logs)
+app.delete('/api/workspaces/:workspaceId', async (req, res) => {
+  try {
+    const { workspaceId } = req.params;
+
+    const roleCheck = await pool.query(
+      'SELECT role FROM memberships WHERE workspace_id = $1 AND user_id = $2',
+      [workspaceId, req.user.id]
+    );
+    if (!roleCheck.rowCount || roleCheck.rows[0].role !== 'owner') {
+      return res.status(403).json({ error: 'Only the workspace owner can delete this workspace.' });
+    }
+
+    const countCheck = await pool.query(
+      'SELECT COUNT(*)::int AS total FROM memberships WHERE user_id = $1',
+      [req.user.id]
+    );
+    if (countCheck.rows[0].total <= 1) {
+      return res.status(400).json({ error: 'You cannot delete your only remaining workspace.' });
+    }
+
+    await pool.query('UPDATE groups SET is_archived = TRUE WHERE workspace_id = $1', [workspaceId]);
+    await pool.query('DELETE FROM memberships WHERE workspace_id = $1', [workspaceId]);
+
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Could not delete workspace.' });
+  }
+});
+
 app.get('/api/groups', async (req, res) => {
   const r = await pool.query(
     `SELECT g.*, gm.role AS my_role, w.name AS workspace_name

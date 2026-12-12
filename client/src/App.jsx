@@ -253,13 +253,12 @@ export default function App() {
     }
     try {
       await resetPassword(authForm.email);
-      flash('Password reset link sent to your email.');
+      flash('Password reset link sent — check your inbox or Spam folder.');
     } catch (error) {
       flash(error.message);
     }
   };
 
-  // Seed a sample group with realistic expenses so first-time users never land on a confusing blank screen
   const createSampleDemo = async () => {
     if (!workspace?.id || !user?.id) return;
     setBusy(true);
@@ -342,6 +341,32 @@ export default function App() {
       setModal('');
       await loadApp(created.id);
       flash(`Switched to "${created.name}".`);
+    } catch (error) {
+      flash(error.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const deleteWorkspace = async () => {
+    if (!workspace?.id) return;
+    if (workspaces.length <= 1) {
+      flash('You cannot delete your only remaining workspace.');
+      return;
+    }
+    if (
+      !window.confirm(
+        `Delete "${workspace.name}"? Groups inside will be archived while audit logs stay preserved.`
+      )
+    ) {
+      return;
+    }
+    setBusy(true);
+    try {
+      await request(`/workspaces/${workspace.id}`, { method: 'DELETE' });
+      setWsMenuOpen(false);
+      await loadApp();
+      flash(`Deleted "${workspace.name}".`);
     } catch (error) {
       flash(error.message);
     } finally {
@@ -610,14 +635,13 @@ export default function App() {
     [balances, user?.id]
   );
 
-  // Category analytics for interactive donut & filterable bar chart
   const categoryStats = useMemo(() => {
     const map = new Map();
     for (const exp of expenses) {
       const cat = exp.category || 'Other';
       map.set(cat, (map.get(cat) || 0) + Number(exp.amount || 0));
     }
-    const entries = [...map.entries()]
+    return [...map.entries()]
       .map(([name, amount], idx) => ({
         name,
         amount,
@@ -625,7 +649,6 @@ export default function App() {
         color: CHART_COLORS[idx % CHART_COLORS.length]
       }))
       .sort((a, b) => b.amount - a.amount);
-    return entries;
   }, [expenses, totalSpent]);
 
   const filteredExpenses = useMemo(
@@ -680,7 +703,6 @@ export default function App() {
     return (
       <div className="auth-shell">
         <div className="auth-split">
-          {/* Left Panel: Tight, Balanced Animated Interactive Ledger Preview */}
           <div className="auth-visual-panel">
             <div className="visual-orb orb-1" />
             <div className="visual-orb orb-2" />
@@ -732,7 +754,6 @@ export default function App() {
             </div>
           </div>
 
-          {/* Right Panel: Google + Firebase Email Login */}
           <div className="auth-card">
             <div className="auth-card-top">
               <div className="brand">
@@ -810,6 +831,7 @@ export default function App() {
                 <button
                   type="button"
                   className="forgot-link"
+                  disabled={busy}
                   onClick={handleForgotPassword}
                 >
                   Forgot password?
@@ -888,6 +910,20 @@ export default function App() {
                 <span>+ New workspace</span>
                 <FolderPlus size={13} />
               </button>
+              {workspace?.role === 'owner' && workspaces.length > 1 && (
+                <button
+                  type="button"
+                  className="workspace-menu-item"
+                  style={{ color: 'var(--danger)' }}
+                  onClick={() => {
+                    setWsMenuOpen(false);
+                    deleteWorkspace();
+                  }}
+                >
+                  <span>Delete current workspace</span>
+                  <Trash2 size={13} />
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -1121,7 +1157,6 @@ export default function App() {
                       />
                     </section>
 
-                    {/* Interactive Charts Row */}
                     <div className="content-grid" style={{ marginBottom: 16 }}>
                       <CategoryDonutChart
                         stats={categoryStats}
@@ -1357,10 +1392,7 @@ export default function App() {
                       </section>
                     )}
 
-                    {/* Interactive Debt Flow Graph */}
-                    {transfers.length > 0 && (
-                      <DebtFlowGraph transfers={transfers} />
-                    )}
+                    {transfers.length > 0 && <DebtFlowGraph transfers={transfers} />}
 
                     <div className="content-grid">
                       <section className="panel">
@@ -1968,7 +2000,6 @@ export default function App() {
   );
 }
 
-/* Interactive Category Donut & Filter Chart */
 function CategoryDonutChart({ stats, total, selected, hovered, onHover, onSelect }) {
   const radius = 56;
   const circumference = 2 * Math.PI * radius;
@@ -2063,7 +2094,6 @@ function CategoryDonutChart({ stats, total, selected, hovered, onHover, onSelect
   );
 }
 
-/* Interactive Member Paid vs. Share Comparison Bar Chart */
 function MemberBalanceChart({ balances, hovered, onHover }) {
   const maxVal = useMemo(
     () =>
@@ -2123,7 +2153,6 @@ function MemberBalanceChart({ balances, hovered, onHover }) {
   );
 }
 
-/* Interactive Debt Simplification Graph */
 function DebtFlowGraph({ transfers }) {
   const [activeIdx, setActiveIdx] = useState(null);
 
