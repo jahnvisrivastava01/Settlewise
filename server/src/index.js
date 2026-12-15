@@ -277,15 +277,26 @@ app.use((err, _req, res, _next) => {
 });
 
 // Ensure required expense columns exist in production PostgreSQL on startup
+// Full production schema sync (fixes legacy NOT NULL constraints & missing columns across all tables)
 await pool.query(`
+  -- 1. Expenses table & legacy NOT NULL cleanup
   ALTER TABLE expenses
     ADD COLUMN IF NOT EXISTS created_by UUID REFERENCES users(id) ON DELETE SET NULL,
     ADD COLUMN IF NOT EXISTS merchant TEXT,
     ADD COLUMN IF NOT EXISTS expense_date DATE DEFAULT CURRENT_DATE,
     ADD COLUMN IF NOT EXISTS split_method TEXT DEFAULT 'equal',
     ADD COLUMN IF NOT EXISTS tax_amount NUMERIC(12,2) DEFAULT 0,
-    ADD COLUMN IF NOT EXISTS delivery_amount NUMERIC(12,2) DEFAULT 0;
+    ADD COLUMN IF NOT EXISTS delivery_amount NUMERIC(12,2) DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS amount_paise BIGINT DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS notes TEXT;
 
+  DO $$ BEGIN
+    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='expenses' AND column_name='split_among') THEN
+      ALTER TABLE expenses ALTER COLUMN split_among DROP NOT NULL;
+    END IF;
+  END $$;
+
+  -- 2. Expense splits table & legacy share_amount NOT NULL fix
   CREATE TABLE IF NOT EXISTS expense_splits (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     expense_id UUID REFERENCES expenses(id) ON DELETE CASCADE,
@@ -298,8 +309,13 @@ await pool.query(`
   ALTER TABLE expense_splits
     ADD COLUMN IF NOT EXISTS amount NUMERIC(12,2) NOT NULL DEFAULT 0,
     ADD COLUMN IF NOT EXISTS amount_paise BIGINT DEFAULT 0,
-    ADD COLUMN IF NOT EXISTS percentage NUMERIC(6,2);
+    ADD COLUMN IF NOT EXISTS percentage NUMERIC(6,2),
+    ADD COLUMN IF NOT EXISTS share_amount NUMERIC(12,2) DEFAULT 0;
 
+  ALTER TABLE expense_splits ALTER COLUMN share_amount DROP NOT NULL;
+  ALTER TABLE expense_splits ALTER COLUMN share_amount SET DEFAULT 0;
+
+  -- 3. Expense items table (Itemized & OCR splits)
   CREATE TABLE IF NOT EXISTS expense_items (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     expense_id UUID REFERENCES expenses(id) ON DELETE CASCADE,
@@ -308,6 +324,61 @@ await pool.query(`
     unit_price NUMERIC(12,2) NOT NULL DEFAULT 0,
     assigned_to UUID[] DEFAULT '{}'
   );
+
+  ALTER TABLE expense_items
+    ADD COLUMN IF NOT EXISTS description TEXT DEFAULT '',
+    ADD COLUMN IF NOT EXISTS quantity INT DEFAULT 1,
+    ADD COLUMN IF NOT EXISTS unit_price NUMERIC(12,2) DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS assigned_to UUID[] DEFAULT '{}';
+
+  -- 4. Settlements table
+  CREATE TABLE IF NOT EXISTS settlements (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    workspace_id UUID REFERENCES workspaces(id) ON DELETE CASCADE,
+    group_id UUID REFERENCES groups(id) ON DELETE CASCADE,
+    from_user UUID REFERENCES users(id) ON DELETE CASCADE,
+    to_user UUID REFERENCES users(id) ON DELETE CASCADE,
+    amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+    amount_paise BIGINT DEFAULT 0,
+    method TEXT DEFAULT 'upi',
+    reference TEXT,
+    created_by UUID REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+  );
+
+  ALTER TABLE settlements
+    ADD COLUMN IF NOT EXISTS workspace_id UUID REFERENCES workspaces(id) ON DELETE CASCADE,
+    ADD COLUMN IF NOT EXISTS amount_paise BIGINT DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS method TEXT DEFAULT 'upi',
+    ADD COLUMN IF NOT EXISTS reference TEXT,
+    ADD COLUMN IF NOT EXISTS created_by UUID REFERENCES users(id) ON DELETE SET NULL;
+
+  -- 5. Idempotency keys & Audit logs
+  CREATE TABLE IF NOT EXISTS idempotency_keys (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID REFERENCES users(id) ON DELETE CASCADE,
+    idem_key TEXT NOT NULL,
+    route TEXT NOT NULL,
+    status_code INT NOT NULL DEFAULT 201,
+    response_body JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    UNIQUE(user_id, idem_key, route)
+  );
+
+  CREATE TABLE IF NOT EXISTS audit_logs (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    workspace_id UUID,
+    group_id UUID,
+    actor_id UUID,
+    action TEXT NOT NULL,
+    message TEXT NOT NULL,
+    metadata JSONB DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+  );
+
+  -- 6. Users UPI & Groups archive columns
+  ALTER TABLE users ADD COLUMN IF NOT EXISTS upi_id TEXT;
+  ALTER TABLE groups ADD COLUMN IF NOT EXISTS is_archived BOOLEAN DEFAULT FALSE;
 `).catch(err => console.warn('Schema sync note:', err.message));
 
 const PORT = process.env.PORT || 4000;
