@@ -276,5 +276,16 @@ app.use((err, _req, res, _next) => {
   res.status(500).json({ error: 'Internal server error.' });
 });
 
+// Ensure required expense columns exist in production PostgreSQL on startup
+await pool.query(`
+  ALTER TABLE expenses
+    ADD COLUMN IF NOT EXISTS created_by UUID REFERENCES users(id) ON DELETE SET NULL,
+    ADD COLUMN IF NOT EXISTS merchant TEXT,
+    ADD COLUMN IF NOT EXISTS expense_date DATE DEFAULT CURRENT_DATE,
+    ADD COLUMN IF NOT EXISTS split_method TEXT DEFAULT 'equal',
+    ADD COLUMN IF NOT EXISTS tax_amount NUMERIC(12,2) DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS delivery_amount NUMERIC(12,2) DEFAULT 0;
+`).catch(err => console.warn('Schema sync note:', err.message));
+
 const PORT = process.env.PORT || 4000;
 app.listen(PORT, () => console.log(`SettleWise API running on ${PORT}`));
