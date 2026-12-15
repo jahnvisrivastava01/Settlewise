@@ -285,6 +285,29 @@ await pool.query(`
     ADD COLUMN IF NOT EXISTS split_method TEXT DEFAULT 'equal',
     ADD COLUMN IF NOT EXISTS tax_amount NUMERIC(12,2) DEFAULT 0,
     ADD COLUMN IF NOT EXISTS delivery_amount NUMERIC(12,2) DEFAULT 0;
+
+  CREATE TABLE IF NOT EXISTS expense_splits (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    expense_id UUID REFERENCES expenses(id) ON DELETE CASCADE,
+    user_id UUID REFERENCES users(id) ON DELETE CASCADE,
+    amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+    amount_paise BIGINT DEFAULT 0,
+    percentage NUMERIC(6,2)
+  );
+
+  ALTER TABLE expense_splits
+    ADD COLUMN IF NOT EXISTS amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS amount_paise BIGINT DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS percentage NUMERIC(6,2);
+
+  CREATE TABLE IF NOT EXISTS expense_items (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    expense_id UUID REFERENCES expenses(id) ON DELETE CASCADE,
+    description TEXT NOT NULL,
+    quantity INT DEFAULT 1,
+    unit_price NUMERIC(12,2) NOT NULL DEFAULT 0,
+    assigned_to UUID[] DEFAULT '{}'
+  );
 `).catch(err => console.warn('Schema sync note:', err.message));
 
 const PORT = process.env.PORT || 4000;
